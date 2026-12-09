@@ -1,0 +1,216 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"sessionhub/local-proxy/internal/session"
+)
+
+const turnTimeout = 5 * time.Minute
+
+type Adapter struct {
+	Executable string
+	Stderr     io.Writer
+}
+
+type pageResult[T any] struct {
+	Data       []T     `json:"data"`
+	NextCursor *string `json:"nextCursor"`
+}
+
+type thread struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Preview       string `json:"preview"`
+	Cwd           string `json:"cwd"`
+	ModelProvider string `json:"modelProvider"`
+	UpdatedAt     int64  `json:"updatedAt"`
+}
+
+type turn struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Error  *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+type turnNotification struct {
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	Turn     turn   `json:"turn"`
+}
+
+// ListSessions returns one page of unarchived local Codex sessions,
+// optionally filtered by working directory.
+func (a Adapter) ListSessions(ctx context.Context, cwd string, page session.PageOptions) (session.SessionPage, error) {
+	if cwd != "" {
+		absolute, err := filepath.Abs(cwd)
+		if err != nil {
+			return session.SessionPage{}, err
+		}
+		cwd = absolute
+	}
+	connection, err := a.open(ctx)
+	if err != nil {
+		return session.SessionPage{}, err
+	}
+	defer connection.close()
+
+	params := struct {
+		session.PageOptions
+		Cwd            string   `json:"cwd,omitempty"`
+		ModelProviders []string `json:"modelProviders"`
+		SourceKinds    []string `json:"sourceKinds"`
+		SortKey        string   `json:"sortKey"`
+	}{page, cwd, []string{}, []string{"cli", "vscode", "exec", "appServer"}, "updated_at"}
+	var result pageResult[thread]
+	if err := connection.call(ctx, "thread/list", params, &result, nil); err != nil {
+		return session.SessionPage{}, err
+	}
+	sessions := make([]session.Session, 0, len(result.Data))
+	for _, item := range result.Data {
+		title := item.Name
+		if title == "" {
+			title = item.Preview
+		}
+		sessions = append(sessions, session.Session{
+			ID: item.ID, Agent: "codex", Title: title, Cwd: item.Cwd,
+			ModelProvider: item.ModelProvider, UpdatedAt: item.UpdatedAt,
+		})
+	}
+	return session.SessionPage{Sessions: sessions, NextCursor: result.NextCursor}, nil
+}
+
+// ReadSessionHistory returns one page of the specified session's original
+// Codex turns, newest first.
+func (a Adapter) ReadSessionHistory(ctx context.Context, sessionID string, page session.PageOptions) (session.HistoryPage, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return session.HistoryPage{}, errors.New("the session ID is required")
+	}
+	connection, err := a.open(ctx)
+	if err != nil {
+		return session.HistoryPage{}, err
+	}
+	defer connection.close()
+
+	params := struct {
+		session.PageOptions
+		ThreadID      string `json:"threadId"`
+		ItemsView     string `json:"itemsView"`
+		SortDirection string `json:"sortDirection"`
+	}{page, sessionID, "full", "desc"}
+	var result pageResult[json.RawMessage]
+	if err := connection.call(ctx, "thread/turns/list", params, &result, nil); err != nil {
+		return session.HistoryPage{}, err
+	}
+	if result.Data == nil {
+		result.Data = []json.RawMessage{}
+	}
+	return session.HistoryPage{SessionID: sessionID, Turns: result.Data, NextCursor: result.NextCursor}, nil
+}
+
+// SendSessionMessage resumes an existing Codex session and starts a turn with text.
+// It emits events until the turn finishes, the request is canceled, or an error occurs.
+func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string, emit func(session.Event) error) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(text) == "" {
+		return errors.New("the session ID and message text are required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, turnTimeout)
+	defer cancel()
+	connection, err := a.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer connection.close()
+
+	var resumed struct {
+		Thread thread `json:"thread"`
+	}
+	if err := connection.call(ctx, "thread/resume", map[string]any{
+		"threadId": sessionID, "excludeTurns": true,
+	}, &resumed, nil); err != nil {
+		return err
+	}
+	if resumed.Thread.ID != sessionID {
+		return errors.New("Codex returned a different session ID")
+	}
+
+	var early []message
+	var started struct {
+		Turn turn `json:"turn"`
+	}
+	if err := connection.call(ctx, "turn/start", map[string]any{
+		"threadId": sessionID,
+		"input":    []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}},
+	}, &started, func(msg message) { early = append(early, msg) }); err != nil {
+		return err
+	}
+	if started.Turn.ID == "" {
+		return errors.New("Codex did not return a turn ID")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := emit(session.Event{Type: "turn.accepted", SessionID: sessionID, TurnID: started.Turn.ID, Cwd: resumed.Thread.Cwd}); err != nil {
+		return err
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var msg message
+		if len(early) > 0 {
+			msg, early = early[0], early[1:]
+		} else {
+			msg, err = connection.next(ctx)
+			if err != nil {
+				return fmt.Errorf("wait for Codex turn: %w", err)
+			}
+		}
+		if done, err := emitTurnEvent(msg, sessionID, started.Turn.ID, emit); done || err != nil {
+			return err
+		}
+	}
+}
+
+func emitTurnEvent(msg message, sessionID, turnID string, emit func(session.Event) error) (bool, error) {
+	if msg.Method == "" || len(msg.Params) == 0 {
+		return false, nil
+	}
+	var event turnNotification
+	if err := json.Unmarshal(msg.Params, &event); err != nil {
+		return false, err
+	}
+	if event.ThreadID != sessionID {
+		return false, nil
+	}
+	eventTurnID := event.TurnID
+	if eventTurnID == "" {
+		eventTurnID = event.Turn.ID
+	}
+	completed := msg.Method == "turn/completed"
+	if eventTurnID != turnID && (eventTurnID != "" || completed) {
+		return false, nil
+	}
+	if err := emit(session.Event{Type: "codex.event", Method: msg.Method, Params: msg.Params, Terminal: completed}); err != nil {
+		return false, err
+	}
+	if !completed {
+		return false, nil
+	}
+	if event.Turn.Status == "completed" {
+		return true, nil
+	}
+	if event.Turn.Error != nil && event.Turn.Error.Message != "" {
+		return true, errors.New(event.Turn.Error.Message)
+	}
+	return true, fmt.Errorf("Codex turn ended with status %q", event.Turn.Status)
+}
