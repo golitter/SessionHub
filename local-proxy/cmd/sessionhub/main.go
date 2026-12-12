@@ -25,7 +25,7 @@ import (
 
 const usage = `SessionHub local session proxy
 
-  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP] [-projects FILE | -project DIR ...]
+  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP] [-projects FILE | -project DIR ...] [-codex-socket PATH]
   sessionhub list [-cwd DIR] [-limit N] [-cursor CURSOR]
   sessionhub history [-limit N] [-cursor CURSOR] SESSION_ID
   sessionhub send [-request-id ID] SESSION_ID "MESSAGE"
@@ -37,6 +37,7 @@ const usage = `SessionHub local session proxy
   New sessions use sessionhub/projects.json in your user config directory.
   Override it with -projects FILE or one or more -project DIR flags.
   Relative paths in a file are resolved from its directory.
+  -codex-socket uses an existing Codex Unix socket instead of starting -codex.
   serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.
   Optional Agently Mail startup notifications use sessionhub/startup-mail.json
   in your user config directory. SESSIONHUB_MAIL_CONFIG accepts an absolute path or off.`
@@ -70,10 +71,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		})
 	}
 	var page session.PageOptions
-	var listen, lanIP, cwd, projectFile string
+	var listen, lanIP, cwd, projectFile, codexSocket string
 	var projectDirs []string
 	var projects []httpapi.Project
 	if command == "serve" {
+		flags.Func("codex-socket", "absolute path to an existing shared Codex Unix socket", func(path string) error {
+			if codexSocket != "" || strings.TrimSpace(path) == "" {
+				return errors.New("provide a single -codex-socket path")
+			}
+			codexSocket = path
+			return nil
+		})
 		flags.Func("projects", "project configuration file", func(path string) error {
 			if projectFile != "" || strings.TrimSpace(path) == "" {
 				return errors.New("provide a single -projects file path")
@@ -117,6 +125,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil || !net.ParseIP(host).IsLoopback() {
 			return errors.New("-listen requires a loopback IP address and port, for example 127.0.0.1:3210")
 		}
+		if codexSocket != "" {
+			if *agent != "codex" || *codexPath != "" {
+				return errors.New("-codex-socket requires -agent codex and cannot be combined with -codex")
+			}
+			if err := codex.ValidateSocket(codexSocket); err != nil {
+				return err
+			}
+		}
 		projects, err = loadProjects(*agent, projectFile, projectDirs)
 		if err != nil {
 			return err
@@ -143,7 +159,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if *dshPath != "" || requestID != nil {
 			return errors.New("-dsh and -request-id require -agent dsh")
 		}
-		adapter = codex.Adapter{Executable: *codexPath, Stderr: stderr}
+		adapter = codex.Adapter{Executable: *codexPath, Stderr: stderr, SocketPath: codexSocket}
 	case "dsh":
 		if *codexPath != "" {
 			return errors.New("-codex requires -agent codex")

@@ -18,6 +18,8 @@ const turnTimeout = 5 * time.Minute
 type Adapter struct {
 	Executable string
 	Stderr     io.Writer
+	// An explicit socket selects one existing App Server for every operation.
+	SocketPath string
 }
 
 type pageResult[T any] struct {
@@ -34,6 +36,9 @@ type thread struct {
 	Model           string `json:"model"`
 	ReasoningEffort string `json:"reasoningEffort"`
 	UpdatedAt       int64  `json:"updatedAt"`
+	Status          struct {
+		Type string `json:"type"`
+	} `json:"status"`
 }
 
 type openedThread struct {
@@ -182,6 +187,13 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 	}
 	defer connection.close()
 
+	if connection.socket != nil {
+		// Resuming a shared thread subscribes to its live turn. Avoid
+		// subscribing at all if it already has an active writer.
+		if err := connection.checkBeforeResume(ctx, sessionID); err != nil {
+			return err
+		}
+	}
 	var resumed openedThread
 	if err := connection.call(ctx, "thread/resume", map[string]any{
 		"threadId": sessionID, "excludeTurns": true,
@@ -201,6 +213,13 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 }
 
 func (connection *client) startTurn(ctx context.Context, target thread, text string, emit func(session.Event) error) error {
+	if connection.socket != nil {
+		// A shared turn/start may steer work started by another client.
+		// Recheck the fresh start/resume state immediately before writing.
+		if err := target.requireIdle(); err != nil {
+			return err
+		}
+	}
 	sessionID := target.ID
 	var early []message
 	var started struct {
@@ -238,7 +257,7 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 				return fmt.Errorf("wait for Codex turn: %w", err)
 			}
 		}
-		if done, err := emitTurnEvent(msg, sessionID, started.Turn.ID, emit); done || err != nil {
+		if done, err := connection.emitTurnEvent(ctx, msg, sessionID, started.Turn.ID, emit); done || err != nil {
 			return err
 		}
 	}
@@ -288,7 +307,7 @@ func (a Adapter) QueueSessionMessage(ctx context.Context, sessionID, text, reque
 	return receipt.ID, nil
 }
 
-func emitTurnEvent(msg message, sessionID, turnID string, emit func(session.Event) error) (bool, error) {
+func (c *client) emitTurnEvent(ctx context.Context, msg message, sessionID, turnID string, emit func(session.Event) error) (bool, error) {
 	if msg.Method == "" || len(msg.Params) == 0 {
 		return false, nil
 	}
@@ -296,15 +315,23 @@ func emitTurnEvent(msg message, sessionID, turnID string, emit func(session.Even
 	if err := json.Unmarshal(msg.Params, &event); err != nil {
 		return false, err
 	}
-	if event.ThreadID != sessionID {
+	if event.ThreadID != sessionID || (c.socket != nil && event.Turn.ID != "" && event.Turn.ID != turnID) {
 		return false, nil
+	}
+	if len(msg.ID) > 0 {
+		// Never answer prompts for another client, an unrelated turn, or
+		// a connection-wide request with no unambiguous owner.
+		if event.TurnID != turnID {
+			return false, nil
+		}
+		return false, c.decline(ctx, msg)
 	}
 	eventTurnID := event.TurnID
 	if eventTurnID == "" {
 		eventTurnID = event.Turn.ID
 	}
 	completed := msg.Method == "turn/completed"
-	if eventTurnID != turnID && (eventTurnID != "" || completed) {
+	if eventTurnID != turnID && (eventTurnID != "" || completed || c.socket != nil) {
 		return false, nil
 	}
 	if err := emit(session.Event{Type: "codex.event", Method: msg.Method, Params: msg.Params, Terminal: completed}); err != nil {

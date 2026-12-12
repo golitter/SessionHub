@@ -24,6 +24,18 @@ go test -count=1 -v ./local-proxy/cmd/sessionhub ./local-proxy/internal/httpapi 
 
 双地址用例使用 IPv4 和 IPv6 回环地址，不对局域网开放测试服务。环境不允许回环监听或没有 IPv6 回环时，部分用例会跳过。真实 DSH Web Host 的用例须显式指定启动器，见 [DSH 自动回归](dsh-session-roundtrip.md#自动回归测试)。
 
+### 共享 Codex 服务
+
+在 Unix 主机的仓库根目录执行以下命令，需要支持 Unix 套接字的 Codex CLI 和本机回环监听。测试自行创建临时数据目录、模拟模型与独立的共享服务，结束后自动清理。
+
+```sh
+SESSIONHUB_TEST_CODEX_SOCKET=codex go test -count=1 -race -v ./local-proxy/internal/codex -run TestSharedSocketNative
+```
+
+预期观察客户端收到 `thread/started`，原会话可继续追加消息，忙时直接发送得到占用提示，明确确认后只处理一条排队消息。对照会话必须保持不变。此用例不启动桌面图形界面。
+
+验收实际侧栏时，按[共享模式步骤](../../README.md#让-codex-桌面端收到新会话通知)连接桌面正在使用的服务。保留桌面窗口，在网页从同一项目新建一条带独特标记的会话。分别记录**是否自动出现**和**重新打开项目后能否找到**，核对 ID 与原文。仅后者成功时，不计为桌面实时同步通过。
+
 ### 浏览器
 
 在 Linux 上准备 Node.js 20 或更高版本和 Chromium 运行依赖。下列命令将前端测试依赖安装到临时目录，浏览器按 Playwright 的配置缓存。已安装相同版本时可以复用现有依赖。

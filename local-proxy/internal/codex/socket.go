@@ -1,0 +1,132 @@
+package codex
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/gorilla/websocket"
+
+	"sessionhub/local-proxy/internal/session"
+)
+
+// ValidateSocket accepts only an operator-supplied local Unix socket. Never
+// discover a daemon or fall back to starting one when the socket is missing.
+func ValidateSocket(path string) error {
+	if runtime.GOOS == "windows" {
+		return errors.New("-codex-socket requires a Unix host")
+	}
+	if !filepath.IsAbs(path) {
+		return errors.New("-codex-socket requires an absolute Unix socket path")
+	}
+	// Codex may publish its configured listener as a link to a shorter
+	// per-process address. Validate the actual destination before every dial.
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("-codex-socket: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return errors.New("-codex-socket must name a Unix socket")
+	}
+	return nil
+}
+
+func openSocket(ctx context.Context, path string, capabilities map[string]bool) (*client, error) {
+	if err := ValidateSocket(path); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	// Only the WebSocket HTTP handshake uses "localhost". There is no
+	// TCP fallback or environment proxy, even if the upgrade fails.
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("connect to shared Codex App Server: %w", err)
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	dialer := websocket.Dialer{
+		NetDialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
+	}
+	ws, _, err := dialer.DialContext(ctx, "ws://localhost/", nil)
+	if err != nil {
+		conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("open shared Codex WebSocket: %w", err)
+	}
+	c := &client{socket: ws}
+	if err := c.initialize(ctx, capabilities); err != nil {
+		c.close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func sameCodexHome(remote string) bool {
+	if !filepath.IsAbs(remote) {
+		return false
+	}
+	local := os.Getenv("CODEX_HOME")
+	if local == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		local = filepath.Join(home, ".codex")
+	}
+	expected, err := os.Stat(local)
+	if err != nil || !expected.IsDir() {
+		return false
+	}
+	actual, err := os.Stat(remote)
+	return err == nil && os.SameFile(expected, actual)
+}
+
+// One WebSocket serves a single operation. Interrupting that socket leaves
+// the shared daemon, other clients and any running turn intact.
+func (c *client) socketIO(ctx context.Context, op func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { c.socket.Close() })
+	defer stop()
+	err := op()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("shared Codex WebSocket: %w", err)
+	}
+	return nil
+}
+
+func (c *client) checkBeforeResume(ctx context.Context, id string) error {
+	var result openedThread
+	if err := c.call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &result, nil); err != nil {
+		return err
+	}
+	if result.Thread.ID != id {
+		return errors.New("Codex returned a different session ID")
+	}
+	if result.Thread.Status.Type == "notLoaded" {
+		return nil
+	}
+	return result.Thread.requireIdle()
+}
+
+func (t thread) requireIdle() error {
+	switch t.Status.Type {
+	case "idle":
+		return nil
+	case "active":
+		return session.ErrActiveWriter
+	default:
+		return fmt.Errorf("%w: cannot confirm idle Codex thread", session.ErrBusy)
+	}
+}

@@ -31,6 +31,23 @@ func TestServeRequiresConfiguredDirectoriesBeforeDSHLaunch(t *testing.T) {
 	}
 }
 
+func TestSharedCodexOptionRejectsAmbiguousTargets(t *testing.T) {
+	isolateProjectConfig(t)
+	fake := filepath.Join(t.TempDir(), "missing.sock")
+	for _, args := range [][]string{
+		{"-codex-socket", ""}, {"-codex-socket", "relative/path"},
+		{"-codex-socket", fake}, {"-codex-socket", fake, "-codex-socket", fake},
+		{"-codex-socket", fake, "-codex", "elsewhere"},
+		{"-codex-socket", fake, "-agent", "dsh"},
+	} {
+		var out bytes.Buffer
+		err := run(context.Background(), append([]string{"serve"}, args...), &out, &out)
+		if err == nil || !strings.Contains(err.Error(), "-codex-socket") || strings.Contains(err.Error(), "not defined") || strings.Contains(out.String(), "listening") {
+			t.Errorf("expected -codex-socket validation for %q before serving, got %v", args, err)
+		}
+	}
+}
+
 func TestDSHSelection(t *testing.T) {
 	isolateProjectConfig(t)
 	missing := filepath.Join(t.TempDir(), "未安装 DSH", "dsh.exe")

@@ -143,7 +143,7 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 
 ## Codex 占用与排队
 
-仅当 Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方时，`/messages` 才会返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
+Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../../README.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，`/messages` 返回带 `code=active_writer` 的 HTTP `409`。共享模式在恢复前和恢复后检查状态，若无法确认空闲则暂停直接发送。此时消息尚未提交。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
 
 ```json
 {"code":"active_writer","error":"…","requestId":"confirmation-a"}
@@ -196,4 +196,4 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 
 内嵌网页首次连接时，确认或恢复登录、获取项目和会话列表首页共用 60 秒。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页自动核对最近 3 轮，必要时可手动翻页。停止跟踪不会撤回已提交的消息。
 
-相关实现见 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。
+共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。相关实现见 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。

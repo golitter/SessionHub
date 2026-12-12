@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"sessionhub/local-proxy/internal/session"
 )
 
@@ -45,6 +47,7 @@ type received struct {
 
 // Each operation owns one App Server connection and issues one RPC at a time.
 type client struct {
+	socket *websocket.Conn
 	stdin  io.WriteCloser
 	stdout *io.PipeReader
 	inbox  <-chan received
@@ -58,6 +61,9 @@ func (a Adapter) open(ctx context.Context) (*client, error) {
 }
 
 func (a Adapter) openWithCapabilities(ctx context.Context, capabilities map[string]bool) (*client, error) {
+	if a.SocketPath != "" {
+		return openSocket(ctx, a.SocketPath, capabilities)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	cmd, err := codexCommand(ctx, a.Executable)
 	if err != nil {
@@ -139,6 +145,10 @@ func codexCommand(ctx context.Context, executable string) (*exec.Cmd, error) {
 }
 
 func (c *client) close() {
+	if c.socket != nil {
+		c.socket.Close()
+		return
+	}
 	c.stdin.Close()
 	// Drain trailing stdout while Codex exits, so a full inbox cannot block it.
 	timer := time.NewTimer(closeTimeout)
@@ -168,8 +178,18 @@ func (c *client) initialize(ctx context.Context, capabilities map[string]bool) e
 	if capabilities != nil {
 		params["capabilities"] = capabilities
 	}
-	if err := c.call(ctx, "initialize", params, nil, nil); err != nil {
+	var info struct {
+		Home string `json:"codexHome"`
+	}
+	var result any
+	if c.socket != nil {
+		result = &info
+	}
+	if err := c.call(ctx, "initialize", params, result, nil); err != nil {
 		return err
+	}
+	if c.socket != nil && !sameCodexHome(info.Home) {
+		return errors.New("shared Codex App Server does not match CODEX_HOME")
 	}
 	return c.write(ctx, message{Method: "initialized"})
 }
@@ -214,6 +234,9 @@ func (c *client) write(ctx context.Context, msg message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c.socket != nil {
+		return c.socketIO(ctx, func() error { return c.socket.WriteJSON(msg) })
+	}
 	// This connection belongs to one operation. Closing stdin interrupts a
 	// blocked write when that operation or its RPC expires.
 	stop := context.AfterFunc(ctx, func() {
@@ -229,6 +252,13 @@ func (c *client) write(ctx context.Context, msg message) error {
 }
 
 func (c *client) next(ctx context.Context) (message, error) {
+	if c.socket != nil {
+		// Shared server requests must wait for the confirmed thread and turn
+		// IDs. The stdio path below can decline requests immediately.
+		var msg message
+		err := c.socketIO(ctx, func() error { return c.socket.ReadJSON(&msg) })
+		return msg, err
+	}
 	for {
 		select {
 		case <-ctx.Done():
