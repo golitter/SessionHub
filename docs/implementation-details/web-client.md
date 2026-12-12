@@ -13,7 +13,7 @@ Vite 的构建目录是 `web/static/dist/`，生成文件不进 Git。`SESSIONHU
 
 ## 从登录到打开会话
 
-1. [应用路由](../../web/src/app/App.tsx)给示例和实际会话分配独立的工作区。`/#/examples` 只用[内置示例](../../web/src/features/projects/examples.ts)，不会恢复登录或请求会话数据。
+1. [应用路由](../../web/src/app/App.tsx)给示例和实际会话分配独立的工作区。`/#/examples` 只用[内置示例](../../web/src/features/projects/examples.ts)，不会恢复登录或请求会话数据。实际工作区与页面同寿命。切到示例时取消请求、清空私有查询缓存，保留内存中的草稿和回执，并继续监听退出通知。返回后先重新确认登录。
 2. [登录流程](../../web/src/features/auth/login.ts)先检查浏览器的 HttpOnly Cookie。需要登录时才提交令牌或邮件登录码。登录成功后列表加载失败，重试只重新读取数据。主动退出会清空当前工作区，并通过 BroadcastChannel 通知同源的其他标签页。
 3. [数据读取](../../web/src/features/sessions/repository.ts)同时取得项目和首页会话。[最近访问记录](../../web/src/features/sessions/catalog.ts)只存按助手区分的原生 ID，恢复时在代理返回的列表里定位。项目清单只限定新建范围，历史会话按原助手的列表展示。
 4. [工作区](../../web/src/stores/workspace.ts)用 Zustand 管理选中项、请求状态和中断操作。[请求客户端](../../web/src/api/client.ts)用 TanStack Query 在内存中缓存项目、会话列表与各会话的历史。[草稿、重试标识和排队回执](../../web/src/features/chat/outbox.ts)只在当前页面有效。如果重新登录时项目和会话列表都为空，等会话出现后再核对助手。助手发生变化时清空旧输入和回执，按新助手读取历史。

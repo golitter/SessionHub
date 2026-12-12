@@ -2268,6 +2268,60 @@ test("DSH displays the working directory confirmed at acceptance without waiting
   assert.match(await page.getByRole("dialog").innerText(), /新目录[^]*中文项目/);
 });
 
+for (const preview of [false, true]) {
+  test("DSH keeps the retry ID on re-login" + (preview ? " via examples" : " without examples"), async t => {
+    const page = await open(t);
+    const seen = [];
+    await connect(page, "dsh", r => {
+      const { requestId } = r.request().postDataJSON();
+      seen.push(requestId);
+      return stream(r, [{ type: "turn.accepted", sessionId: "A", requestId }]);
+    });
+    const input = page.locator("#message");
+    await input.fill("待核对的原文");
+    await input.press("Enter");
+    await page.getByText(/回复中断/).waitFor();
+    await page.route("**/api/v1/sessions", r => r.fulfill({ status: 401, json: {} }), { times: 1 });
+    await button(page, "刷新会话列表").click();
+    await page.getByText(/草稿已保留/).waitFor();
+    await page.context().clearCookies();
+    if (preview) {
+      await button(page, "浏览示例").click();
+      await button(page, "返回登录").click();
+    }
+    await button(page, "连接本机").waitFor();
+    await login(page);
+    await page.getByText("问题 A", { exact: true }).waitFor();
+    const restored = await input.inputValue();
+    assert.equal(restored, "待核对的原文");
+    await input.press("Enter");
+    await page.getByText(/回复中断/).waitFor();
+    assert.equal(seen.length, 2);
+    assert.ok(seen[0]);
+    assert.equal(seen[0], seen[1]);
+  });
+}
+
+test("logout from another tab while browsing examples clears the private draft", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  await page.locator("#message").fill("其他登录不可见");
+  await page.evaluate(() => { location.hash = "/examples"; });
+  await button(page, "返回登录").waitFor();
+  assert.equal(await page.getByText("问题 A", { exact: true }).count(), 0);
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(3500);
+  await other.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions: [] } }));
+  await other.goto(url);
+  await button(other, "断开连接").click();
+  await button(other, "连接本机").waitFor();
+  await button(page, "返回登录").click();
+  await button(page, "连接本机").waitFor();
+  await login(page);
+  await page.getByText("问题 A", { exact: true }).waitFor();
+  assert.equal(await page.locator("#message").inputValue(), "");
+});
+
 test("an incomplete native status cannot prevent syncing newer desktop turns", async t => {
   const page = await open(t);
   await page.clock.install();
@@ -2559,6 +2613,43 @@ test("a definitive Codex failure releases the prompt without a second confirmati
   assert.ok(await button(page, "允许重新发送").isHidden());
 });
 
+for (const kind of ["create", "queue", "send"]) {
+  test("leaving for examples with an in-flight " + kind + " never enables a blind retry", async t => {
+    const page = await open(t);
+    const project = { id: "p", name: "示例项目", cwd: "/tmp/demo", agent: "codex" };
+    await page.route("**/api/v1/projects", r => r.fulfill({ json: { projects: [project] } }));
+    await connect(page, "codex", activeWriter);
+    const path = { create: "**/projects/p/sessions", queue: "**/A/queue", send: "**/A/messages" }[kind];
+    let posts = 0;
+    await page.route(path, () => { posts++; });
+    if (kind === "create") await button(page, "在 示例项目 新建会话").click();
+    const input = page.locator("#message");
+    const request = page.waitForRequest(path);
+    await input.fill("等待回执");
+    await input.press("Enter");
+    if (kind === "queue") await button(page, "加入队列").click();
+    await request;
+    await page.evaluate(() => { location.hash = "/examples"; });
+    await button(page, "返回登录").click();
+    await page.waitForFunction(() => document.querySelector("textarea")?.disabled === false);
+    assert.equal(await input.inputValue(), "等待回执");
+    assert.ok(await button(page, "发送消息").isDisabled());
+    await input.press("Enter");
+    assert.equal(posts, 1);
+    if (kind === "queue") {
+      await page.route("**/A/history*", r => r.fulfill({ json: {
+        sessionId: "A", turns: [
+          { id: "q", status: "completed", items: [{ ...user("等待回执"), clientId: "draft-a" }, reply("排队完成")] },
+          { id: "t1", status: "completed", items: [user("问题 A")] },
+        ],
+      } }));
+      await button(page, "刷新对话").click();
+      await page.getByText("排队完成", { exact: true }).waitFor();
+      assert.equal(await input.inputValue(), "");
+    }
+  });
+}
+
 for (const status of [502, 504]) {
   test("Codex requires confirmation after an inconclusive HTTP " + status, async t => {
     const page = await open(t);
@@ -2670,6 +2761,52 @@ for (const [queued, rollback] of [[false, false], [true, false], [false, true], 
     assert.equal(await page.locator("#message").inputValue(), queued ? "我的下一条" : "");
   });
 }
+
+test("returning to an interrupted queue after offer expiry still reconciles its client ID", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", activeWriter);
+  await page.route("**/A/queue", () => {});
+  const input = page.locator("#message");
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").waitFor();
+  await page.clock.fastForward(299000);
+  const submitted = page.waitForRequest("**/A/queue");
+  await button(page, "加入队列").click();
+  await submitted;
+  await page.clock.fastForward(2000);
+  await page.evaluate(() => { location.hash = "/examples"; });
+  await page.route("**/A/history*", r => queuedHistory(r, "draft-a"));
+  await button(page, "返回登录").click();
+  await page.getByText("原会话已回复", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "");
+  assert.ok(await button(page, "允许重新发送").isHidden());
+});
+
+test("returning to a pending queue does not scan older history after clearing the cache", async t => {
+  const page = await open(t);
+  await connect(page, "codex", activeWriter);
+  await queueWithNextDraft(page);
+  await page.evaluate(() => { location.hash = "/examples"; });
+  await button(page, "返回登录").waitFor();
+  let older = 0;
+  await page.route("**/A/history*", r => {
+    if (new URL(r.request().url()).searchParams.has("cursor")) {
+      older++;
+      return r.fulfill({ status: 502, json: { error: "旧页不可用" } });
+    }
+    return r.fulfill({ json: { sessionId: "A", nextCursor: "older", turns: [
+      { id: "t1", status: "completed", items: [user("问题 A")] },
+    ] } });
+  });
+  await button(page, "返回登录").click();
+  await button(page, "停止跟踪").waitFor();
+  await page.waitForFunction(() => !document.querySelector("#reload").disabled);
+  assert.equal(older, 0);
+  assert.ok(await page.getByText("问题 A", { exact: true }).isVisible());
+  assert.equal(await page.locator("#message").inputValue(), "我的下一条");
+});
 
 test("a phone shows the full retry action without scrolling the delivery notice", async t => {
   const page = await open(t, 320, true);

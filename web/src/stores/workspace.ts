@@ -1,7 +1,7 @@
 import { createStore } from "zustand/vanilla"
 import { failure } from "@/api/client"
 import type { Cursor, Project, Session } from "@/api/types"
-import { createLogin } from "@/features/auth/login"
+import { createLogin, type LockReason } from "@/features/auth/login"
 import { enqueue, sendMessage, type LiveEvent } from "@/features/chat/delivery"
 import { Outbox } from "@/features/chat/outbox"
 import { running } from "@/features/chat/timeline"
@@ -43,7 +43,7 @@ export class Workspace {
   readonly store = createStore<View>(() => initial)
   readonly login = createLogin({
     enter: (signal, deadline) => this.enter(signal, deadline),
-    lock: (clear) => this.lock(clear),
+    lock: (reason) => this.lock(reason),
   })
   readonly preview: boolean
   private readonly set = this.store.setState
@@ -95,11 +95,16 @@ export class Workspace {
     })
     return () => {
       lifetime.abort()
-      this.lock(true)
+      this.lock("logout")
     }
   }
 
-  private lock(clear: boolean) {
+  private lock(reason: LockReason) {
+    const clear = reason === "logout"
+    // A route change can interrupt a POST after it reached the proxy. A 401,
+    // in contrast, already tells us the operation was rejected.
+    if (reason === "leave" && this.sendTask && this.view.current)
+      this.outbox.interrupted(this.view.current)
     this.sync.stop()
     clearTimeout(this.queueTimer)
     this.listTask?.abort()

@@ -8,26 +8,35 @@ import { WorkspaceContext } from "./context"
 
 import Dashboard from "./Dashboard"
 
-function WorkspacePage({ preview = false }: { preview?: boolean }) {
-  const [workspace] = useState(() => new Workspace(preview))
+function WorkspacePage({ workspace }: { workspace: Workspace }) {
   const connected = useStore(workspace.login.store, (s) => s.connected)
-  useEffect(() => workspace.mount(), [workspace])
+  useEffect(() => {
+    if (!workspace.preview) return workspace.login.mountPrivatePage()
+  }, [workspace])
   return (
     <QueryClientProvider client={workspace.repo.api.cache}>
       <WorkspaceContext value={workspace}>
-        {!preview && <LoginPage />}
-        {(preview || connected) && <Dashboard />}
+        {!workspace.preview && <LoginPage />}
+        {(workspace.preview || connected) && <Dashboard />}
       </WorkspaceContext>
     </QueryClientProvider>
   )
 }
 
+function ExamplesPage() {
+  const [preview] = useState(() => new Workspace(true))
+  return <WorkspacePage workspace={preview} />
+}
+
 export function App() {
+  // Keep drafts and the cross-tab logout listener alive while browsing examples.
+  const [workspace] = useState(() => new Workspace())
+  useEffect(() => workspace.mount(), [workspace])
   return (
     <HashRouter useTransitions={false}>
       <Routes>
-        <Route path="/examples" element={<WorkspacePage key="preview" preview />} />
-        <Route path="*" element={<WorkspacePage key="private" />} />
+        <Route path="/examples" element={<ExamplesPage />} />
+        <Route path="*" element={<WorkspacePage workspace={workspace} />} />
       </Routes>
     </HashRouter>
   )

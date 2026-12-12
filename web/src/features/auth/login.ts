@@ -10,9 +10,11 @@ interface LoginState {
   connected?: boolean
 }
 
+export type LockReason = "expired" | "logout" | "leave"
+
 interface Options {
   enter(signal: AbortSignal, deadline: number): Promise<void>
-  lock(clear: boolean): void
+  lock(reason: LockReason): void
 }
 
 export function createLogin({ enter, lock }: Options) {
@@ -23,7 +25,7 @@ export function createLogin({ enter, lock }: Options) {
 
   function expire() {
     if (!store.getState().connected) return
-    lock(false)
+    lock("expired")
     show({ error: "登录已失效，请重新登录。当前页面的草稿已保留。" })
   }
 
@@ -32,7 +34,7 @@ export function createLogin({ enter, lock }: Options) {
     if (mode === "login" && !key) return show({ error: "请输入访问令牌或邮件登录码" })
     if (mode === "logout") {
       forgetSessions()
-      lock(true)
+      lock("logout")
     }
     const task = new AbortController()
     active = task
@@ -85,6 +87,20 @@ export function createLogin({ enter, lock }: Options) {
     active = undefined
   }
 
+  function mountPrivatePage() {
+    let mounted = true
+    // Do not start a restore from an effect already cleaned up in StrictMode.
+    queueMicrotask(() => {
+      if (mounted) void connect("restore")
+    })
+    return () => {
+      mounted = false
+      cancel()
+      lock("leave")
+      show(store.getInitialState())
+    }
+  }
+
   function mount(signal: AbortSignal) {
     if (typeof BroadcastChannel === "function") {
       tabs = new BroadcastChannel("sessionhub-login")
@@ -92,14 +108,10 @@ export function createLogin({ enter, lock }: Options) {
         if (event.data !== "logout") return
         cancel()
         forgetSessions()
-        lock(true)
+        lock("logout")
         show()
       }
     }
-    // Do not start a restore from an effect already cleaned up in StrictMode.
-    queueMicrotask(() => {
-      if (!signal.aborted) void connect("restore")
-    })
     signal.addEventListener(
       "abort",
       () => {
@@ -110,5 +122,5 @@ export function createLogin({ enter, lock }: Options) {
       { once: true },
     )
   }
-  return { store, connect, expire, mount }
+  return { store, connect, expire, mount, mountPrivatePage }
 }
