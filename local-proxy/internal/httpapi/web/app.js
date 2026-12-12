@@ -1,5 +1,6 @@
 import { setupLogin, webHeaders } from "./login.js";
 import { examples } from "./examples.js";
+import { rememberSession, restoreSession } from "./position.js";
 import { el, icon, agentName, historyRows, missingOutcome, userMessage, assistant, readReply } from "./messages.js";
 
 const $ = id => document.getElementById(id);
@@ -218,10 +219,12 @@ function readDeadline(task, until = Infinity) {
 }
 
 async function enter(signal) {
-  const [catalog, page] = await Promise.all([
+  const [catalog, first] = await Promise.all([
     request("/projects", signal),
     request("/sessions", signal),
   ]);
+  const page = current ? first : await restoreSession(first, cursor =>
+    request("/sessions?" + new URLSearchParams({ cursor, limit: 100 }), signal));
   signal.throwIfAborted();
   configured = catalog.projects;
   sessions = page.sessions;
@@ -239,7 +242,10 @@ async function enter(signal) {
   } else if (previous && !selected) {
     select(previous, !!previous.projectId || !nextList);
   } else {
-    select(selected || sessions[0]);
+    select(selected || page.selected || sessions[0]);
+    if (page.selected) requestAnimationFrame(() => {
+      $("projects").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+    });
   }
 }
 
@@ -397,6 +403,7 @@ function select(session, missing = false) {
   reading?.abort();
   reading = null;
   current = session;
+  if (connected && !missing) rememberSession(session);
   missingSession = missing;
   nextHistory = null;
   alertIn($("notice"));
@@ -698,6 +705,7 @@ $("composer").onsubmit = async e => {
       }
       drafts.set(current.id, draft);
       sessions.unshift(current);
+      rememberSession(current);
       $("reload").hidden = false;
       renderHeader();
       renderProjects();

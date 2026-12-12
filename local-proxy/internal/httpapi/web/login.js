@@ -1,4 +1,5 @@
 import { icon } from "./messages.js";
+import { forgetSessions } from "./position.js";
 
 const $ = id => document.getElementById(id);
 const lan = location.protocol === "http:" && !window.isSecureContext;
@@ -129,6 +130,7 @@ export function setupLogin({ enter, lock, clear, preview }) {
     connect("restore");
   };
   $("disconnect").onclick = $("cancelLogin").onclick = () => {
+    forgetSessions();
     clear();
     connect("logout");
   };
@@ -136,6 +138,7 @@ export function setupLogin({ enter, lock, clear, preview }) {
     if (event.data === "logout") {
       active?.abort();
       active = null;
+      forgetSessions();
       clear();
       conceal();
       show();

@@ -488,6 +488,58 @@ test("a stalled list after email login can be retried without consuming the code
   assert.equal(lists, 2);
 });
 
+test("reload restores a later page by native ID, never the unsent text or an empty project", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await button(page, "加载更多会话").click();
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  await page.locator("#message").fill("未发的内容不落盘");
+  await button(page, "新建会话").click();
+  await page.locator("#choices button").first().click();
+  await page.locator("#message").fill("新会话也不保存");
+  await page.reload();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  assert.equal(await page.locator("#message").inputValue(), "");
+  assert.match(await page.locator("nav [aria-current]").innerText(), /测试会话 B/);
+  assert.deepEqual(await page.evaluate(() => [Object.values(localStorage), Object.values(sessionStorage)]), [["B"], []]);
+  await button(page, "断开连接").click();
+  await button(page, "连接本机").waitFor();
+  assert.deepEqual(await page.evaluate(() => Object.values(localStorage)), []);
+  await login(page);
+  await page.getByText("问题 A", { exact: true }).waitFor();
+});
+
+test("restore ignores a vanished thread and never uses a saved ID as a direct history URL", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  const stored = await page.evaluate(() => Object.values(localStorage));
+  assert.deepEqual(stored, ["A"]);
+  let requestedMissing = false;
+  await page.route("**/A/history*", route => { requestedMissing = true; return route.abort(); });
+  await page.route("**/api/v1/sessions", route => route.fulfill({
+    json: { sessions: [topic("B", "dsh")], nextCursor: null },
+  }));
+  await page.reload();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  assert.equal(requestedMissing, false);
+  assert.deepEqual(await page.evaluate(() => Object.values(localStorage)), ["B"]);
+});
+
+test("unavailable browser storage does not block reading or switching chats", async t => {
+  const page = await open(t);
+  await page.addInitScript(() => Object.defineProperty(window, "localStorage", {
+    get() { throw new DOMException("Storage denied", "SecurityError"); },
+  }));
+  await page.reload();
+  await connect(page, "codex");
+  await button(page, "加载更多会话").click();
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  await page.reload();
+  await page.getByText("问题 A", { exact: true }).waitFor();
+});
+
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
   await button(page, "浏览示例").click();
