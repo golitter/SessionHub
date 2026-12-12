@@ -44,10 +44,31 @@ func TestInvalidAgentOptionsFailBeforeStartingChild(t *testing.T) {
 }
 
 func TestNonLoopbackAddressRejectedBeforeDSHLaunch(t *testing.T) {
-	var output bytes.Buffer
 	missing := filepath.Join(t.TempDir(), "missing.exe")
-	err := run(context.Background(), []string{"serve", "-agent", "dsh", "-dsh", missing, "-listen", "0.0.0.0:3210"}, &output, &output)
-	if err == nil || !strings.Contains(err.Error(), "loopback") {
-		t.Fatalf("expected address validation before launching the Host, got %v", err)
+	for _, addr := range []string{"0.0.0.0:3210", "[::]:3210", "192.168.1.5:3210", "host:3210"} {
+		var output bytes.Buffer
+		err := run(context.Background(), []string{"serve", "-agent", "dsh", "-dsh", missing, "-listen", addr}, &output, &output)
+		if err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Errorf("expected -listen %s to fail before launching the Host, got %v", addr, err)
+		}
+	}
+}
+
+func TestLANRequiresExplicitPrivateIPBeforeDSHLaunch(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.exe")
+	for _, addr := range []string{"", "0.0.0.0", "::", "127.0.0.1", "localhost", "203.0.113.1", "2001:db8::1", "192.168.1.5:3210"} {
+		var output bytes.Buffer
+		err := run(context.Background(), []string{"serve", "-agent", "dsh", "-dsh", missing, "-lan", addr}, &output, &output)
+		if err == nil || !strings.Contains(err.Error(), "private IP") {
+			t.Errorf("expected -lan %q to fail before launching the Host, got %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"10.0.0.1", "172.16.0.5", "192.168.1.5", "fd12::1"} {
+		var output bytes.Buffer
+		err := run(context.Background(), []string{"serve", "-agent", "dsh", "-dsh", missing, "-lan", addr}, &output, &output)
+		var lookup *exec.Error
+		if !errors.As(err, &lookup) || lookup.Name != missing {
+			t.Errorf("expected -lan %q to reach Host startup, got %v", addr, err)
+		}
 	}
 }

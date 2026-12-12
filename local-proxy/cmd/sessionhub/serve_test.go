@@ -8,10 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"sessionhub/local-proxy/internal/session"
 )
 
 // Acting as the DSH executable, accept startup and exit on the first RPC.
@@ -96,5 +99,183 @@ func TestServeHostLifecycle(t *testing.T) {
 				t.Fatal("proxy did not release its listening address")
 			}
 		})
+	}
+}
+
+type exitingHost struct {
+	session.Adapter
+	exit     chan error
+	canceled chan bool
+}
+
+func (h exitingHost) ListSessions(ctx context.Context, _ string, _ session.PageOptions) (session.SessionPage, error) {
+	h.exit <- errors.New("host stopped")
+	select {
+	case <-ctx.Done():
+		h.canceled <- true
+	case <-time.After(2 * time.Second):
+		h.canceled <- false
+	}
+	return session.SessionPage{}, errors.New("host unavailable")
+}
+
+func TestHostExitCancelsOutstandingRequest(t *testing.T) {
+	t.Setenv("SESSIONHUB_TOKEN", "sessionhub-test")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	host := exitingHost{exit: make(chan error, 1), canceled: make(chan bool, 1)}
+	done := make(chan error, 1)
+	go func() {
+		defer writer.Close()
+		done <- serve(ctx, host, "127.0.0.1:0", "", writer, host.exit)
+	}()
+	line, err := bufio.NewReader(reader).ReadString('\n')
+	if err != nil {
+		err = <-done
+		if errors.Is(err, os.ErrPermission) {
+			t.Skipf("loopback sockets unavailable: %v", err)
+		}
+		t.Fatalf("startup failed: %v", err)
+	}
+	base := strings.TrimPrefix(strings.TrimSpace(line), "SessionHub listening at ")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/sessions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer sessionhub-test")
+	if res, err := http.DefaultClient.Do(req); err == nil {
+		res.Body.Close()
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "DSH Web Host exited") {
+		t.Fatalf("host exit was not reported: %v", err)
+	}
+	if !<-host.canceled {
+		t.Fatal("in-flight request was not canceled on host exit")
+	}
+}
+
+func TestServeSecondAddressSharesPortAndToken(t *testing.T) {
+	// Stand in for the LAN interface with a second loopback address. The
+	// default suite must never expose a test proxy to the network.
+	probe, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	probe.Close()
+	t.Setenv("SESSIONHUB_TOKEN", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() {
+		defer writer.Close()
+		done <- serve(ctx, nil, "127.0.0.1:0", "::1", writer, nil)
+	}()
+	var urls []string
+	var token string
+	lines := bufio.NewScanner(reader)
+	for lines.Scan() {
+		line := lines.Text()
+		if _, address, ok := strings.Cut(line, "http://"); ok {
+			urls = append(urls, address)
+		}
+		if value, ok := strings.CutPrefix(line, "SessionHub bearer token: "); ok {
+			token = value
+			break
+		}
+	}
+	if len(urls) != 2 || token == "" {
+		t.Fatalf("expected two listeners and a generated token, got %v", urls)
+	}
+	_, port, err := net.SplitHostPort(urls[0])
+	if err != nil || urls[0] != "127.0.0.1:"+port || urls[1] != "[::1]:"+port {
+		t.Fatalf("listeners must share the assigned port, got %v", urls)
+	}
+	for _, address := range urls {
+		for _, tc := range []struct {
+			path, key string
+			status    int
+		}{
+			{"/api/v1/sessions", "", http.StatusUnauthorized},
+			{"/api/v1/sessions", "wrong", http.StatusUnauthorized},
+			{"/api/v1/sessions?limit=0", token, http.StatusBadRequest},
+		} {
+			req, err := http.NewRequestWithContext(ctx, "GET", "http://"+address+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.key != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.key)
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != tc.status {
+				t.Errorf("%s%s: got %d, want %d", address, tc.path, res.StatusCode, tc.status)
+			}
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range urls {
+		if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
+			conn.Close()
+			t.Errorf("still listening on %s", address)
+		}
+	}
+}
+
+func TestServeSecondBindFailureReleasesLoopback(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if errors.Is(err, os.ErrPermission) {
+		t.Skipf("loopback sockets unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := probe.Addr().String()
+	probe.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	// Cause the second bind to collide with the first.
+	if err := serve(ctx, nil, address, "127.0.0.1", io.Discard, nil); err == nil {
+		t.Fatal("proxy started after a failed second bind")
+	}
+	retry, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry.Close()
+}
+
+func TestLANChecksPeerAddress(t *testing.T) {
+	handler := privateClients(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for addr, status := range map[string]int{
+		"127.0.0.1:1200":            http.StatusNoContent,
+		"[::1]:1200":                http.StatusNoContent,
+		"10.0.1.2:1200":             http.StatusNoContent,
+		"[::ffff:192.168.1.2]:1200": http.StatusNoContent,
+		"[fd00::1]:1200":            http.StatusNoContent,
+		"203.0.113.5:1200":          http.StatusForbidden,
+		"[2001:db8::1]:1200":        http.StatusForbidden,
+		"":                          http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = addr
+		req.Header.Set("X-Forwarded-For", "192.168.1.2")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Errorf("%q got %d, want %d", addr, rec.Code, status)
+		}
 	}
 }

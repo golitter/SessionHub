@@ -25,7 +25,7 @@ import (
 
 const usage = `SessionHub local session proxy
 
-  sessionhub serve [-listen 127.0.0.1:3210]
+  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP]
   sessionhub list [-cwd DIR] [-limit N] [-cursor CURSOR]
   sessionhub history [-limit N] [-cursor CURSOR] SESSION_ID
   sessionhub send [-request-id ID] SESSION_ID "MESSAGE"
@@ -33,6 +33,7 @@ const usage = `SessionHub local session proxy
   All commands accept -agent codex (default) or -agent dsh.
   Use -codex EXE or -dsh EXE before positional arguments.
   Only DSH supports -request-id. Reuse it with the same message on retry.
+  -lan adds a private IP on the same port. Use HTTP only on a trusted LAN.
   serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.`
 
 func main() {
@@ -64,9 +65,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		})
 	}
 	var page session.PageOptions
-	var listen, cwd string
+	var listen, lanIP, cwd string
 	if command == "serve" {
-		flags.StringVar(&listen, "listen", "127.0.0.1:3210", "local address")
+		flags.StringVar(&listen, "listen", "127.0.0.1:3210", "loopback IP and port")
+		flags.Func("lan", "also listen on this private IP on a trusted LAN", func(value string) error {
+			ip := net.ParseIP(value)
+			if !ip.IsPrivate() {
+				return errors.New("use a private IP without a port, for example 192.168.1.5")
+			}
+			lanIP = ip.String()
+			return nil
+		})
 	}
 	if command == "list" {
 		flags.StringVar(&cwd, "cwd", "", "session working directory")
@@ -133,7 +142,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var err error
 	switch command {
 	case "serve":
-		return serve(ctx, adapter, listen, stderr, hostExit)
+		return serve(ctx, adapter, listen, lanIP, stderr, hostExit)
 	case "list":
 		result, err = adapter.ListSessions(ctx, cwd, page)
 	case "history":
@@ -150,7 +159,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return encoder.Encode(result)
 }
 
-func serve(ctx context.Context, adapter session.Adapter, address string, stderr io.Writer, hostExit <-chan error) error {
+func privateClients(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		ip := net.ParseIP(host)
+		if err != nil || !(ip.IsLoopback() || ip.IsPrivate()) {
+			http.Error(w, "SessionHub requires a local or private client address", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, stderr io.Writer, hostExit <-chan error) error {
 	token := os.Getenv("SESSIONHUB_TOKEN")
 	generated := token == ""
 	if generated {
@@ -167,23 +188,47 @@ func serve(ctx context.Context, adapter session.Adapter, address string, stderr 
 	if err != nil {
 		return err
 	}
+	listeners := []net.Listener{listener}
+	if lanIP != "" {
+		// Reuse the port actually assigned, even when -listen specifies :0.
+		_, port, _ := net.SplitHostPort(listener.Addr().String())
+		lan, err := net.Listen("tcp", net.JoinHostPort(lanIP, port))
+		if err != nil {
+			listener.Close()
+			return fmt.Errorf("listen on LAN: %w", err)
+		}
+		listeners = append(listeners, lan)
+	}
+	handler := httpapi.NewHandler(adapter, token)
+	if lanIP != "" {
+		handler = privateClients(handler)
+	}
+	lifetime, stop := context.WithCancel(ctx)
+	defer stop()
 	server := &http.Server{
-		Handler:           httpapi.NewHandler(adapter, token),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       time.Minute,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return lifetime },
 	}
 	fmt.Fprintf(stderr, "SessionHub listening at http://%s\n", listener.Addr())
+	if lanIP != "" {
+		fmt.Fprintf(stderr, "SessionHub LAN at http://%s\n", listeners[1].Addr())
+		fmt.Fprintln(stderr, "HTTP is unencrypted. Only share access on a trusted LAN.")
+	}
 	if generated {
 		fmt.Fprintf(stderr, "SessionHub bearer token: %s\n", token)
 	}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- server.Serve(listener) }()
+	remaining := len(listeners)
+	serveErr := make(chan error, remaining)
+	for _, listener := range listeners {
+		go func() { serveErr <- server.Serve(listener) }()
+	}
 	var failure error
 	select {
-	case err := <-serveErr:
-		return err
+	case failure = <-serveErr:
+		remaining--
 	case <-ctx.Done():
 	case exitErr := <-hostExit:
 		if ctx.Err() == nil {
@@ -193,13 +238,18 @@ func serve(ctx context.Context, adapter session.Adapter, address string, stderr 
 			}
 		}
 	}
+	// A failed listener or Host can stop the proxy before the process context
+	// is canceled. Stop outstanding work before waiting for HTTP shutdown.
+	stop()
 	deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := server.Shutdown(deadline); err != nil {
 		_ = server.Close()
 	}
-	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
-		return err
+	for range remaining {
+		if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) && failure == nil {
+			failure = err
+		}
 	}
 	return failure
 }
