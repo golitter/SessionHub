@@ -204,3 +204,76 @@ func TestPublicLoginIdentifiesServerWithoutRevealingRegistry(t *testing.T) {
 		t.Fatalf("missing server mode on the login page: %d %v", w.Code, w.Header())
 	}
 }
+
+func TestCreationRoutesAreScopedToMachineAndAgent(t *testing.T) {
+	h := New("browser", machines, link{do: func(ctx context.Context, id, agent, method, path string, body []byte) (*http.Response, error) {
+		if method == "GET" && path == "/api/v1/projects" {
+			return result(200, fmt.Sprintf(`{"projects":[],"assistants":[{"id":"independent","name":%q,"cwd":"","agent":%q,"independent":true}]}`, agent, agent))
+		}
+		if method == "GET" && strings.HasPrefix(path, "/api/v1/sessions?") {
+			return result(200, fmt.Sprintf(`{"sessions":[{"id":"one","agent":%q,"cwd":"/same","historyProjectId":"history-same"},{"id":"two","agent":%q,"independent":true,"cwd":"/home/demo/.sessionhub/%s/20261213-000000000000000000000000"}]}`, agent, agent, agent))
+		}
+		if method != "POST" || string(body) != `{"text":"hello"}` {
+			t.Errorf("unexpected %s %s body %s", method, path, body)
+		}
+		switch path {
+		case "/api/v1/projects/independent/sessions":
+			return result(200, fmt.Sprintf(`{"type":"session.created","sessionId":"fresh","independent":true,"cwd":"/temp/%s/%s"}
+`, id, agent))
+		case "/api/v1/projects/history-same/sessions":
+			return result(200, fmt.Sprintf(`{"type":"session.created","sessionId":"%s-%s","cwd":"/same"}
+`, id, agent))
+		}
+		t.Errorf("unexpected path %s", path)
+		return nil, io.ErrUnexpectedEOF
+	}})
+	read := func(path, key string) []object {
+		w := call(h, "GET", path, "", "browser")
+		var data map[string]json.RawMessage
+		var rows []object
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || json.Unmarshal(data[key], &rows) != nil {
+			t.Fatalf("%s: %s", key, w.Body.String())
+		}
+		return rows
+	}
+	assistants := read("projects", "assistants")
+	sessions := read("sessions", "sessions")
+	if len(assistants) != 3 || len(sessions) != 6 {
+		t.Fatalf("got %d assistants, %d sessions", len(assistants), len(sessions))
+	}
+	for i, p := range machines {
+		a, history, standalone := assistants[i], sessions[2*i], sessions[2*i+1]
+		if a.text("nativeId") != "independent" || a.text("proxyId") != p.ID || string(a["independent"]) != "true" ||
+			string(standalone["independent"]) != "true" || standalone.text("historyProjectId") != "" {
+			t.Fatal("wrong creation metadata")
+		}
+		for target, native := range map[string]string{a.text("id"): "independent", history.text("historyProjectId"): "history-same"} {
+			if target != qualified(p, "projects", native) {
+				t.Fatalf("bad route %q", target)
+			}
+			w := call(h, "POST", "projects/"+target+"/sessions", `{"text":"hello"}`, "browser")
+			var event object
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &event) != nil || event.text("proxyId") != p.ID {
+				t.Fatalf("creation: %s", w.Body.String())
+			}
+			sid := p.ID + "-" + p.Agent
+			if native == "independent" {
+				sid = "fresh"
+				if event.text("cwd") != "/temp/"+p.ID+"/"+p.Agent || string(event["independent"]) != "true" {
+					t.Fatal(w.Body.String())
+				}
+			}
+			if event.text("sessionId") != qualified(p, "sessions", sid) {
+				t.Fatal("new session changed source")
+			}
+		}
+	}
+}
+
+func TestNoAssistantFallbackForOfflineMachines(t *testing.T) {
+	h := New("browser", machines[:1], link{offline: "acodex"})
+	w := call(h, "GET", "projects", "", "browser")
+	if !strings.Contains(w.Body.String(), `"assistants":[]`) {
+		t.Fatalf("expected an empty assistant picker, got %s", w.Body.String())
+	}
+}

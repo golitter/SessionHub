@@ -16,6 +16,7 @@ func TestTargetedOperations(t *testing.T) {
 	p := machines[2]
 	id := qualified(p, "sessions", "a/b")
 	project := qualified(p, "projects", "a/b")
+	history := qualified(p, "projects", "history-demo")
 	payload := `{"text":"hi","requestId":"r"}`
 	for _, tt := range []struct {
 		method, from, to, body string
@@ -31,6 +32,8 @@ func TestTargetedOperations(t *testing.T) {
 		{"POST", "projects/" + project + "/sessions", "projects/a%2Fb/sessions", `{"text":"hi"}`, 200, `{"type":"session.created","sessionId":"a/b","cwd":"/demo"}
 {"type":"turn.accepted","sessionId":"a/b","turnId":"t"}
 `, `"nativeId":"a/b"`},
+		{"POST", "projects/" + history + "/sessions", "projects/history-demo/sessions", `{"text":"hi"}`, 502, `{"code":"history_check_failed","error":"read failed"}`, `"code":"history_check_failed"`},
+		{"POST", "projects/" + history + "/sessions", "projects/history-demo/sessions", `{"text":"hi"}`, 504, `{"code":"history_check_failed","error":"timeout"}`, `"code":"history_check_failed"`},
 	} {
 		t.Run(tt.to, func(t *testing.T) {
 			calls := 0

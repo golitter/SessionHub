@@ -26,19 +26,23 @@ type position struct {
 }
 
 type page struct {
-	rows []object
-	next string
+	rows       []object
+	assistants []object
+	next       string
 }
 
 type catalog struct {
-	Proxies  []status `json:"proxies"`
-	Sessions []object `json:"sessions"`
-	Next     *string  `json:"nextCursor"`
+	Proxies    []status `json:"proxies"`
+	Sessions   []object `json:"sessions"`
+	Next       *string  `json:"nextCursor"`
+	assistants []object
 }
 
 func (g gateway) projects(w http.ResponseWriter, r *http.Request) {
 	result := g.collect(r.Context(), "projects", nil, 0, "")
-	writeJSON(w, 200, map[string]any{"projects": result.Sessions, "proxies": result.Proxies})
+	writeJSON(w, 200, map[string]any{
+		"projects": result.Sessions, "assistants": result.assistants, "proxies": result.Proxies,
+	})
 }
 
 func (g gateway) sessions(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +89,7 @@ func (g gateway) validPositions(positions []position) bool {
 func (g gateway) collect(ctx context.Context, kind string, positions []position, limit int, cwd string) catalog {
 	ctx, cancel := context.WithTimeout(ctx, g.listTimeout)
 	defer cancel()
-	result := catalog{Proxies: []status{}, Sessions: []object{}}
+	result := catalog{Proxies: []status{}, Sessions: []object{}, assistants: []object{}}
 	indexes := map[source]int{}
 	first := positions == nil
 	for i, p := range g.registry.List() {
@@ -146,6 +150,7 @@ func (g gateway) collect(ctx context.Context, kind string, positions []position,
 	next := pending[n:]
 	for i, page := range pages {
 		result.Sessions = append(result.Sessions, page.rows...)
+		result.assistants = append(result.assistants, page.assistants...)
 		pos := pending[i]
 		p := result.Proxies[indexes[source{pos.ID, pos.Agent}]]
 		switch {
@@ -185,28 +190,55 @@ func (g gateway) fetch(ctx context.Context, p registry.Proxy, kind, path string)
 	}
 	defer resp.Body.Close()
 	var data struct {
-		Sessions []object `json:"sessions"`
-		Projects []object `json:"projects"`
-		Next     string   `json:"nextCursor"`
+		Sessions   []object `json:"sessions"`
+		Projects   []object `json:"projects"`
+		Assistants []object `json:"assistants"`
+		Next       string   `json:"nextCursor"`
 	}
 	if resp.StatusCode != 200 || !readJSON(resp.Body, 8<<20, &data) {
 		return page{}, false
 	}
-	rows := data.Sessions
+	out := page{rows: data.Sessions, next: data.Next}
 	if kind == "projects" {
-		rows = data.Projects
-		data.Next = ""
-	}
-	if rows == nil {
-		return page{}, false
-	}
-	for _, o := range rows {
-		native := o.text("id")
-		if o.text("agent") != p.Agent || !usable(native) {
+		out = page{rows: data.Projects, assistants: data.Assistants}
+		// Each local proxy serves one assistant. Older proxies can still
+		// contribute projects without advertising independent creation.
+		if len(out.assistants) > 1 {
 			return page{}, false
 		}
-		o.put("id", qualified(p, kind, native))
-		o.source(p, native)
+		for _, assistant := range out.assistants {
+			if assistant.text("id") != "independent" || string(assistant["independent"]) != "true" ||
+				!qualifyRow(assistant, p, "projects") {
+				return page{}, false
+			}
+		}
 	}
-	return page{rows, data.Next}, true
+	if out.rows == nil {
+		return page{}, false
+	}
+	for _, o := range out.rows {
+		if !qualifyRow(o, p, kind) {
+			return page{}, false
+		}
+		// A history row identifies a session to resume and, independently,
+		// an optional directory in which the same agent can start a new one.
+		if _, ok := o["historyProjectId"]; ok {
+			project := o.text("historyProjectId")
+			if kind != "sessions" || !usable(project) || project == "independent" || string(o["independent"]) == "true" {
+				return page{}, false
+			}
+			o.put("historyProjectId", qualified(p, "projects", project))
+		}
+	}
+	return out, true
+}
+
+func qualifyRow(o object, p registry.Proxy, kind string) bool {
+	native := o.text("id")
+	if o.text("agent") != p.Agent || !usable(native) {
+		return false
+	}
+	o.put("id", qualified(p, kind, native))
+	o.source(p, native)
+	return true
 }
