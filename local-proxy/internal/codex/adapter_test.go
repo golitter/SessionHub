@@ -31,7 +31,13 @@ func fakeAppServer() error {
 	}
 	decoder := json.NewDecoder(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
-	wrongSession := os.Getenv("SESSIONHUB_TEST_CODEX") == "wrong-session"
+	mode := os.Getenv("SESSIONHUB_TEST_CODEX")
+	wrongSession := mode == "wrong-session"
+	var init struct {
+		Capabilities struct {
+			Experimental bool `json:"experimentalApi"`
+		} `json:"capabilities"`
+	}
 	for {
 		var request message
 		if err := decoder.Decode(&request); err != nil {
@@ -43,6 +49,9 @@ func fakeAppServer() error {
 		var result json.RawMessage
 		switch request.Method {
 		case "initialize":
+			if err := json.Unmarshal(request.Params, &init); err != nil {
+				return err
+			}
 			result = json.RawMessage(`{}`)
 		case "initialized":
 			continue
@@ -79,13 +88,58 @@ func fakeAppServer() error {
 			default:
 				return fmt.Errorf("unexpected history session: %q", params.ThreadID)
 			}
+		case "thread/queue/add":
+			if !strings.HasPrefix(mode, "queue") || !init.Capabilities.Experimental {
+				return errors.New("unexpected queue request or missing experimental capability")
+			}
+			if mode == "queue-unsupported" {
+				return encoder.Encode(message{ID: request.ID, Error: &rpcError{Code: -32601, Message: "Method not found"}})
+			}
+			var params struct {
+				ThreadID string `json:"threadId"`
+				ClientID string `json:"clientUserMessageId"`
+				Input    []struct{ Type, Text string }
+			}
+			if err := json.Unmarshal(request.Params, &params); err != nil {
+				return err
+			}
+			if params.ThreadID != "session-a" || params.ClientID != "draft-a" || len(params.Input) != 1 ||
+				params.Input[0].Type != "text" || params.Input[0].Text != "继续" {
+				return fmt.Errorf("wrong queue parameters: %+v", params)
+			}
+			result = json.RawMessage(`{"queuedSubmission":{"id":"queue-a","clientUserMessageId":"draft-a","input":[{"type":"text","text":"继续","text_elements":[]}]}}`)
+			switch mode {
+			case "queue-wrong-id":
+				result = json.RawMessage(`{"queuedSubmission":{"id":"queue-b","clientUserMessageId":"draft-b","input":[{"type":"text","text":"继续"}]}}`)
+			case "queue-wrong-text":
+				result = json.RawMessage(`{"queuedSubmission":{"id":"queue-a","clientUserMessageId":"draft-a","input":[{"type":"text","text":"其他消息"}]}}`)
+			case "queue-missing-input":
+				result = json.RawMessage(`{"queuedSubmission":{"id":"queue-a","clientUserMessageId":"draft-a"}}`)
+			case "queue-extra-input":
+				result = json.RawMessage(`{"queuedSubmission":{"id":"queue-a","clientUserMessageId":"draft-a","input":[{"type":"text","text":"继续"},{"type":"text","text":"额外内容"}]}}`)
+			}
 		case "thread/resume":
+			if mode == "writer" || mode == "provider" || mode == "other-writer" {
+				reason := "thread session-a already has an active writer"
+				if mode == "provider" {
+					reason = "model provider mismatch"
+				} else if mode == "other-writer" {
+					reason = "thread session-b already has an active writer"
+				}
+				return encoder.Encode(message{ID: request.ID, Error: &rpcError{Code: -32600, Message: reason}})
+			}
+			if strings.HasPrefix(mode, "queue") {
+				return errors.New("queueing must not try to take over a loaded thread")
+			}
 			if wrongSession {
 				result = json.RawMessage(`{"thread":{"id":"other-session"}}`)
 			} else {
 				result = json.RawMessage(`{"thread":{"id":"session-a","cwd":"worktree"}}`)
 			}
 		case "turn/start":
+			if mode == "late-writer" {
+				return encoder.Encode(message{ID: request.ID, Error: &rpcError{Code: -32600, Message: "thread session-a already has an active writer"}})
+			}
 			if wrongSession {
 				return errors.New("must not send to the wrong session")
 			}
@@ -210,6 +264,44 @@ func TestSendSessionMessageRejectsDifferentSession(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "different session ID") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestOnlyMatchingResumeConflictIsBusy(t *testing.T) {
+	for _, mode := range []string{"writer", "other-writer", "provider", "late-writer"} {
+		t.Run(mode, func(t *testing.T) {
+			adapter := testAdapter(t, mode)
+			err := adapter.SendSessionMessage(context.Background(), "session-a", "继续", func(session.Event) error {
+				t.Fatal("must not accept a rejected turn")
+				return nil
+			})
+			if err == nil || !strings.Contains(err.Error(), "-32600") || errors.Is(err, session.ErrBusy) != (mode == "writer") {
+				t.Fatalf("unexpected conflict classification: %v", err)
+			}
+		})
+	}
+}
+
+func TestQueueTargetsOriginalThreadAndChecksReceipt(t *testing.T) {
+	for _, mode := range []string{"queue", "queue-wrong-id", "queue-wrong-text", "queue-missing-input", "queue-extra-input", "queue-unsupported"} {
+		t.Run(mode, func(t *testing.T) {
+			adapter := testAdapter(t, mode)
+			id, err := adapter.QueueSessionMessage(context.Background(), "session-a", "继续", "draft-a")
+			switch mode {
+			case "queue":
+				if err != nil || id != "queue-a" {
+					t.Fatalf("queue result = %q, %v", id, err)
+				}
+			case "queue-wrong-id", "queue-wrong-text", "queue-missing-input", "queue-extra-input":
+				if err == nil || id != "" {
+					t.Fatalf("accepted another message's receipt: %q", id)
+				}
+			case "queue-unsupported":
+				if !errors.Is(err, session.ErrQueueUnsupported) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+		})
 	}
 }
 

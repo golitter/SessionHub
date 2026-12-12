@@ -23,14 +23,16 @@ type api struct {
 	adapter session.Adapter
 	mu      sync.Mutex
 	active  map[string]bool
+	offers  map[string]queueOffer
 }
 
 func NewHandler(adapter session.Adapter, token string) http.Handler {
-	api := &api{adapter: adapter, active: make(map[string]bool)}
+	api := &api{adapter: adapter, active: make(map[string]bool), offers: make(map[string]queueOffer)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/sessions", api.list)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/history", api.history)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", api.send)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/queue", api.enqueue)
 	authorization := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -69,16 +71,22 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, result, err)
 }
 
-func (a *api) send(w http.ResponseWriter, r *http.Request) {
+type messageInput struct {
+	sessionID string
+	text      string
+	requestID *string
+}
+
+func readMessage(w http.ResponseWriter, r *http.Request) *messageInput {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaType != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "use Content-Type: application/json")
-		return
+		return nil
 	}
 	sessionID := r.PathValue("id")
 	if strings.TrimSpace(sessionID) == "" {
 		writeError(w, http.StatusBadRequest, "the session ID is required")
-		return
+		return nil
 	}
 	var body struct {
 		Text      string          `json:"text"`
@@ -88,20 +96,29 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "provide a JSON object with message text")
-		return
+		return nil
 	}
 	var extra json.RawMessage
 	if err := decoder.Decode(&extra); err != io.EOF || strings.TrimSpace(body.Text) == "" {
 		writeError(w, http.StatusBadRequest, "provide one JSON object with non-empty message text")
-		return
+		return nil
 	}
 	var requestID *string
 	if body.RequestID != nil {
 		if err := json.Unmarshal(body.RequestID, &requestID); err != nil || requestID == nil {
 			writeError(w, http.StatusBadRequest, "requestId must be a string")
-			return
+			return nil
 		}
 	}
+	return &messageInput{sessionID: sessionID, text: body.Text, requestID: requestID}
+}
+
+func (a *api) send(w http.ResponseWriter, r *http.Request) {
+	input := readMessage(w, r)
+	if input == nil {
+		return
+	}
+	sessionID, requestID := input.sessionID, input.requestID
 	encoder := json.NewEncoder(w)
 	controller := http.NewResponseController(w)
 	var streaming, terminal bool
@@ -124,22 +141,26 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		if writeErr = encoder.Encode(event); writeErr != nil {
 			return writeErr
 		}
+		// Send progress immediately, but let net/http flush the terminal
+		// event with the end of the response after CLI cleanup.
+		if event.Terminal {
+			terminal = true
+			return nil
+		}
 		if writeErr = controller.Flush(); writeErr != nil {
 			return writeErr
 		}
-		terminal = terminal || event.Terminal
-		// Clear the deadline during assistant work, and retain it for the final HTTP flush.
-		if deadlineErr == nil && !terminal {
+		if deadlineErr == nil {
 			writeErr = controller.SetWriteDeadline(time.Time{})
 		}
 		return writeErr
 	}
 	var err error
-	if a.reserve(sessionID) {
+	if a.reserve(input, false) {
 		defer a.release(sessionID)
-		err = session.Send(r.Context(), a.adapter, sessionID, body.Text, requestID, emit)
+		err = session.Send(r.Context(), a.adapter, sessionID, input.text, requestID, emit)
 	} else if reader, ok := a.adapter.(session.CompletedReplayer); ok && requestID != nil {
-		err = reader.ReplaySessionMessage(r.Context(), sessionID, body.Text, *requestID, emit)
+		err = reader.ReplaySessionMessage(r.Context(), sessionID, input.text, *requestID, emit)
 	} else {
 		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
 		return
@@ -149,18 +170,23 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 	}
 	if streaming {
 		_ = emit(session.Event{Type: "turn.error", SessionID: sessionID, RequestID: acceptedID, Message: err.Error(), Terminal: true})
+	} else if errors.Is(err, session.ErrActiveWriter) {
+		a.offerQueue(w, input, err)
 	} else {
 		writeResult(w, nil, err)
 	}
 }
 
-func (a *api) reserve(sessionID string) bool {
+func (a *api) reserve(input *messageInput, confirmQueue bool) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.active[sessionID] {
+	if a.active[input.sessionID] || (confirmQueue && !a.offers[input.sessionID].matches(input)) {
 		return false
 	}
-	a.active[sessionID] = true
+	// A fresh send supersedes an older offer. Consume a confirmation before
+	// contacting Codex, even if the client later loses the receipt.
+	delete(a.offers, input.sessionID)
+	a.active[input.sessionID] = true
 	return true
 }
 

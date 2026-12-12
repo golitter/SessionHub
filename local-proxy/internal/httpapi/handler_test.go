@@ -35,8 +35,9 @@ func (s stubSessions) SendSessionMessage(_ context.Context, id, text string, emi
 
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
-	deadlines []time.Time
-	flushErr  error
+	deadlines    []time.Time
+	flushErr     error
+	flushedBytes int
 }
 
 func (w *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
@@ -46,6 +47,7 @@ func (w *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
 
 func (w *deadlineRecorder) FlushError() error {
 	w.Flush()
+	w.flushedBytes = w.Body.Len()
 	return w.flushErr
 }
 
@@ -117,6 +119,12 @@ func TestRequiresTokenAndStreamsOriginalSession(t *testing.T) {
 	response = stream.ResponseRecorder
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/x-ndjson" || !response.Flushed {
 		t.Fatalf("expected a flushed NDJSON response, got %+v", response)
+	}
+	// Progress must arrive immediately. The final line should be included
+	// in the server's end-of-response write, even if CLI cleanup takes time.
+	var last session.Event
+	if err := json.Unmarshal(response.Body.Bytes()[stream.flushedBytes:], &last); err != nil || last.Type != "turn.finished" {
+		t.Fatalf("expected only the terminal event in the final HTTP write, got %v (%v)", last, err)
 	}
 	decoder := json.NewDecoder(response.Body)
 	var event session.Event

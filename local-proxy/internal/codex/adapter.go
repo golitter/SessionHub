@@ -137,6 +137,11 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 	if err := connection.call(ctx, "thread/resume", map[string]any{
 		"threadId": sessionID, "excludeTurns": true,
 	}, &resumed, nil); err != nil {
+		// Other resume failures, including provider mismatch, also use -32600.
+		var rpc *rpcError
+		if errors.As(err, &rpc) && rpc.Code == -32600 && rpc.Message == "thread "+sessionID+" already has an active writer" {
+			return fmt.Errorf("%w: %w", session.ErrActiveWriter, err)
+		}
 		return err
 	}
 	if resumed.Thread.ID != sessionID {
@@ -179,6 +184,50 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 			return err
 		}
 	}
+}
+
+// QueueSessionMessage leaves the existing writer in charge of the turn.
+// A queue receipt is not a turn ID. Never retry an uncertain submission.
+func (a Adapter) QueueSessionMessage(ctx context.Context, sessionID, text, requestID string) (string, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("%w: session ID and message text are required", session.ErrInvalid)
+	}
+	if err := session.ValidateRequestID(requestID); err != nil {
+		return "", err
+	}
+	connection, err := a.openWithCapabilities(ctx, map[string]bool{"experimentalApi": true})
+	if err != nil {
+		return "", err
+	}
+	defer connection.close()
+	var result struct {
+		Submission struct {
+			ID       string `json:"id"`
+			ClientID string `json:"clientUserMessageId"`
+			Input    []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"input"`
+		} `json:"queuedSubmission"`
+	}
+	if err := connection.call(ctx, "thread/queue/add", map[string]any{
+		"threadId": sessionID, "clientUserMessageId": requestID,
+		"input": []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}},
+	}, &result, nil); err != nil {
+		var rpc *rpcError
+		if errors.As(err, &rpc) && rpc.Code == -32601 {
+			return "", fmt.Errorf("%w: %w", session.ErrQueueUnsupported, err)
+		}
+		return "", err
+	}
+	// The native receipt echoes the queued input. An inconsistent echo leaves
+	// delivery uncertain, so the browser must keep the draft and check history.
+	receipt := result.Submission
+	if receipt.ID == "" || receipt.ClientID != requestID || len(receipt.Input) != 1 ||
+		receipt.Input[0].Type != "text" || receipt.Input[0].Text != text {
+		return "", errors.New("Codex returned an invalid queue receipt")
+	}
+	return receipt.ID, nil
 }
 
 func emitTurnEvent(msg message, sessionID, turnID string, emit func(session.Event) error) (bool, error) {

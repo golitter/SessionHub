@@ -33,6 +33,10 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+func (e *rpcError) Error() string {
+	return fmt.Sprintf("%s (%d)", e.Message, e.Code)
+}
+
 type received struct {
 	message message
 	err     error
@@ -49,6 +53,10 @@ type client struct {
 }
 
 func (a Adapter) open(ctx context.Context) (*client, error) {
+	return a.openWithCapabilities(ctx, nil)
+}
+
+func (a Adapter) openWithCapabilities(ctx context.Context, capabilities map[string]bool) (*client, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	cmd, err := codexCommand(ctx, a.Executable)
 	if err != nil {
@@ -100,7 +108,7 @@ func (a Adapter) open(ctx context.Context) (*client, error) {
 	}()
 
 	c := &client{stdin: stdin, stdout: stdout, inbox: inbox, exited: exited, cancel: cancel}
-	if err := c.initialize(ctx); err != nil {
+	if err := c.initialize(ctx, capabilities); err != nil {
 		c.close()
 		return nil, err
 	}
@@ -155,10 +163,14 @@ drain:
 	<-c.exited
 }
 
-func (c *client) initialize(ctx context.Context) error {
-	if err := c.call(ctx, "initialize", map[string]any{
+func (c *client) initialize(ctx context.Context, capabilities map[string]bool) error {
+	params := map[string]any{
 		"clientInfo": map[string]string{"name": "sessionhub", "title": "SessionHub", "version": "0.1.0"},
-	}, nil, nil); err != nil {
+	}
+	if capabilities != nil {
+		params["capabilities"] = capabilities
+	}
+	if err := c.call(ctx, "initialize", params, nil, nil); err != nil {
 		return err
 	}
 	return c.write(ctx, message{Method: "initialized"})
@@ -191,7 +203,7 @@ func (c *client) call(ctx context.Context, method string, params any, result any
 			return fmt.Errorf("Codex %s returned an unexpected response ID", method)
 		}
 		if msg.Error != nil {
-			return fmt.Errorf("Codex %s: %s (%d)", method, msg.Error.Message, msg.Error.Code)
+			return fmt.Errorf("Codex %s: %w", method, msg.Error)
 		}
 		if result == nil {
 			return nil

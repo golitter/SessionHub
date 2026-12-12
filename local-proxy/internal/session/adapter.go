@@ -11,9 +11,12 @@ import (
 const DefaultPageSize = 25
 
 var (
-	ErrInvalid  = errors.New("invalid request")
-	ErrBusy     = errors.New("session is busy")
-	ErrNotFound = errors.New("session not found")
+	ErrInvalid = errors.New("invalid request")
+	ErrBusy    = errors.New("session is busy")
+	// ErrActiveWriter is a pre-submission conflict, not a failed turn.
+	ErrActiveWriter     = fmt.Errorf("%w: another client holds the writer", ErrBusy)
+	ErrQueueUnsupported = errors.New("this agent does not support queuing")
+	ErrNotFound         = errors.New("session not found")
 )
 
 type Adapter interface {
