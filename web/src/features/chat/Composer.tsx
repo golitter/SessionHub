@@ -1,0 +1,139 @@
+import { useStore } from "zustand"
+import { useNavigate } from "react-router"
+import { ArrowRight, ArrowUp, Terminal } from "lucide-react"
+import type { RefObject } from "react"
+import { Button } from "@/components/ui/button"
+import { useView, useWorkspace } from "@/app/context"
+import { agentName } from "@/features/sessions/catalog"
+import type { Pending } from "./outbox"
+
+function queueText(pending: Pending | undefined, submitting: boolean) {
+  if (!pending)
+    return submitting
+      ? "正在加入 Codex 队列…"
+      : "另一端的 Codex 正在使用这条会话。消息尚未发送，可排队等它处理。"
+  if (!pending.until) return "请在原会话核对结果。停止跟踪不会撤回消息。"
+  if (pending.uncertain) return "未确认是否入队。正在核对原会话，请勿重发。"
+  if (pending.started) return "原会话已收到消息，正在等待结果…"
+  return "已加入 Codex 队列，原会话处理后会自动更新。"
+}
+
+interface Props {
+  input: RefObject<HTMLTextAreaElement | null>
+  submit: () => void
+}
+
+export function Composer({ input, submit }: Props) {
+  const workspace = useWorkspace()
+  const navigate = useNavigate()
+  const { current, connected, notice, missing, sending, reading, history } = useView((s) => s)
+  const draft = useStore(workspace.outbox.store, (state) => current && state.drafts.get(current.id))
+  const pending = useStore(workspace.outbox.store, (state) => current && state.queued.get(current.id))
+  const offer = !missing && draft?.offer
+  const disabled = !connected || !current || history !== "ready" || !!sending
+  const text = sending === "send" ? "" : draft?.text || ""
+  const canSend = !disabled && !pending && !missing && !reading && !!text.trim()
+  const codex = current?.agent === "codex" && !current.projectId
+  const model = codex ? current.model || "模型未知" : ""
+  const value = codex && current.reasoningEffort
+  const effort = value ? value[0].toUpperCase() + value.slice(1) : "强度未知"
+
+  return (
+    <footer className="column">
+      {notice && (
+        <div id="notice" role="alert">
+          {notice}
+        </div>
+      )}
+      {missing && (
+        <div id="unavailable" role="alert">
+          {current?.projectId
+            ? "项目已不在配置列表中，已暂停发送。请复制保存草稿后再切换项目。"
+            : "当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。"}
+        </div>
+      )}
+      {(pending || offer) && (
+        <div id="queuePanel">
+          <div>
+            <p id="queueStatus" role="status">
+              {queueText(pending, !!sending)}
+            </p>
+            {pending && <p id="queuePreview">{pending.text}</p>}
+          </div>
+          {offer && (
+            <Button id="enqueue" disabled={disabled || reading} onClick={() => workspace.submit()}>
+              加入队列
+            </Button>
+          )}
+          {pending && !pending.until && (
+            <Button id="stopTracking" variant="ghost" onClick={() => workspace.stopTracking()}>
+              停止跟踪
+            </Button>
+          )}
+        </div>
+      )}
+      {!connected && (
+        <Button id="backToLogin" onClick={() => navigate("/", { replace: true })}>
+          返回登录
+          <ArrowRight />
+        </Button>
+      )}
+      <form
+        id="composer"
+        className="box"
+        method="post"
+        hidden={!connected || !current}
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (canSend) submit()
+        }}
+      >
+        <textarea
+          ref={input}
+          id="message"
+          name="message"
+          aria-label="消息"
+          aria-describedby="notice unavailable queueStatus"
+          rows={1}
+          autoComplete="off"
+          placeholder={current?.projectId ? "输入第一条消息…" : "输入消息，继续对话…"}
+          required
+          disabled={disabled}
+          value={text}
+          onChange={(event) => {
+            if (current) workspace.outbox.edit(current.id, event.target.value)
+          }}
+          onKeyDown={(event) => {
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              event.keyCode !== 229
+            ) {
+              event.preventDefault()
+              if (canSend) event.currentTarget.form?.requestSubmit()
+            }
+          }}
+        />
+        <div className="toolbar flex items-center gap-[6px]">
+          <Terminal />
+          <strong id="agent">{current && agentName(current)}</strong>
+          {codex && (
+            <>
+              <span id="model" title={"会话模型 · " + model}>
+                {model}
+              </span>
+              <span id="effort" title={"推理强度 · " + effort}>
+                {effort}
+              </span>
+            </>
+          )}
+          <span className="send-hint">Enter 发送，Shift + Enter 换行</span>
+          <Button type="submit" id="send" aria-label="发送消息" title="发送消息" disabled={!canSend}>
+            <ArrowUp />
+          </Button>
+        </div>
+      </form>
+    </footer>
+  )
+}

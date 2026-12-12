@@ -1,0 +1,360 @@
+import { createStore } from "zustand/vanilla"
+import { failure } from "@/api/client"
+import type { Cursor, Project, Session } from "@/api/types"
+import { createLogin } from "@/features/auth/login"
+import { enqueue, sendMessage, type LiveEvent } from "@/features/chat/delivery"
+import { Outbox } from "@/features/chat/outbox"
+import { running } from "@/features/chat/timeline"
+import { examples } from "@/features/projects/examples"
+import { projectDraft, rememberSession, type Listing } from "@/features/sessions/catalog"
+import { Repository } from "@/features/sessions/repository"
+import { foregroundSync } from "@/features/sessions/sync"
+import { readDeadline, withReadBudget } from "@/lib/deadlines"
+
+interface View {
+  connected: boolean
+  status: string
+  current?: Session
+  missing: boolean
+  listing: boolean
+  reading: boolean
+  history: "loading" | "failed" | "ready"
+  sending?: "send" | "queue"
+  listError: string
+  notice: string
+}
+
+const initial: View = {
+  connected: false,
+  status: "未连接",
+  missing: false,
+  listing: false,
+  reading: false,
+  history: "ready",
+  listError: "",
+  notice: "",
+}
+
+// Owns the lifetime of requests for one workspace. React observes the UI
+// state in Zustand and the authoritative pages in the query cache.
+export class Workspace {
+  readonly repo = new Repository()
+  readonly outbox = new Outbox()
+  readonly store = createStore<View>(() => initial)
+  readonly login = createLogin({
+    enter: (signal, deadline) => this.enter(signal, deadline),
+    lock: (clear) => this.lock(clear),
+  })
+  readonly preview: boolean
+  private readonly set = this.store.setState
+  private get view() {
+    return this.store.getState()
+  }
+  private listTask?: AbortController
+  private readTask?: AbortController
+  private sendTask?: AbortController
+  private queueTimer?: ReturnType<typeof setTimeout>
+  private lastListRead = 0
+
+  private readonly sync = foregroundSync({
+    enabled: () =>
+      this.view.connected &&
+      !this.readTask &&
+      !this.listTask &&
+      !this.sendTask &&
+      !(this.view.current && this.outbox.pending(this.view.current.id)),
+    interval: () => {
+      const { current } = this.view
+      if (!current || current.projectId) return 24000
+      return running(current, this.repo.timeline(current)) ? 3000 : 8000
+    },
+    refresh: (signal, immediate) => this.refreshVisible(signal, immediate),
+    status: (status) => this.set({ status }),
+  })
+
+  constructor(preview = false) {
+    this.preview = preview
+    this.repo.api.onExpired = this.login.expire
+    if (preview) {
+      this.repo.api.cache.setQueryData<Listing>(this.repo.api.sessionsKey, {
+        sessions: examples,
+        confirmed: examples.length,
+      })
+      this.set({ current: examples[0] })
+    }
+  }
+
+  mount() {
+    if (this.preview) return
+    const lifetime = new AbortController()
+    this.sync.bind(lifetime.signal)
+    this.login.mount(lifetime.signal)
+    document.addEventListener("visibilitychange", () => this.scheduleQueue(), {
+      signal: lifetime.signal,
+    })
+    return () => {
+      lifetime.abort()
+      this.lock(true)
+    }
+  }
+
+  private lock(clear: boolean) {
+    this.sync.stop()
+    clearTimeout(this.queueTimer)
+    this.listTask?.abort()
+    this.readTask?.abort()
+    this.sendTask?.abort()
+    this.listTask = this.readTask = this.sendTask = undefined
+    this.outbox.lock(clear)
+    this.repo.api.cache.clear()
+    this.set({ ...initial, current: clear ? undefined : this.view.current }, true)
+  }
+
+  private async enter(signal: AbortSignal, deadline: number) {
+    const { preferred, selected, changed, restoreFailed } = await this.repo.open(
+      signal,
+      deadline,
+      this.view.current,
+    )
+    signal.throwIfAborted()
+    if (changed) this.outbox.lock(true)
+    this.lastListRead = Date.now()
+    this.set({
+      connected: true,
+      status: "已连接",
+      listError: restoreFailed ? "暂时无法定位上次会话，请稍后刷新页面或从列表选择。" : "",
+    })
+    const { sessions, nextCursor } = this.repo.listing
+    if (preferred?.projectId) {
+      const project = this.repo.projects.find(
+        (p) => p.id === preferred.projectId && p.cwd === preferred.cwd,
+      )
+      this.select(project ? projectDraft(project) : preferred, !project)
+      return
+    }
+    const previous = sessions.find((s) => s.id === preferred?.id)
+    if (preferred && !previous) this.select(preferred, !nextCursor)
+    else this.select(previous || selected || sessions[0], false, !restoreFailed)
+  }
+
+  create(project: Project) {
+    if (this.view.connected && !this.sendTask && this.repo.projects.includes(project))
+      this.select(projectDraft(project))
+  }
+
+  select(current?: Session, missing = false, remember = true) {
+    if (this.sendTask) return
+    clearTimeout(this.queueTimer)
+    this.sync.stop()
+    this.readTask?.abort()
+    this.readTask = undefined
+    if (this.view.connected && !missing && remember) rememberSession(current)
+    this.set({
+      current,
+      missing,
+      reading: false,
+      history: "ready",
+      notice: "",
+      status: this.view.connected ? "已连接" : "未连接",
+    })
+    if (this.view.connected && current && !current.projectId) void this.loadHistory("initial")
+    else this.sync.schedule()
+  }
+
+  private async updateList(signal: AbortSignal, cursor?: Cursor, passive = false) {
+    const { sessions, confirmed, nextCursor } = await this.repo.list(signal, cursor, passive)
+    signal.throwIfAborted()
+    if (!cursor) this.lastListRead = Date.now()
+    const { current } = this.view
+    // An empty projects + sessions response during login cannot identify the
+    // assistant. Resolve it when the first row arrives, even for a reused ID.
+    if (sessions.length && current?.agent !== sessions[0].agent) {
+      if (current) this.outbox.lock(true)
+      return this.select(sessions[0])
+    }
+    if (!current || current.projectId) return
+    const listed = sessions.slice(0, confirmed).find((s) => s.id === current.id)
+    if (listed) this.set({ current: listed, missing: false })
+    else if (!nextCursor) {
+      this.set({ missing: true })
+      const draft = this.outbox.draft(current.id)
+      if (draft?.offer) this.outbox.edit(current.id, draft.text)
+    }
+  }
+
+  async loadList(cursor?: Cursor) {
+    if (!this.view.connected || this.listTask || this.sendTask) return
+    const task = new AbortController()
+    const timer = readDeadline(task)
+    this.sync.stop()
+    this.listTask = task
+    this.set({ listing: true, listError: "" })
+    try {
+      await this.updateList(task.signal, cursor)
+    } catch (error) {
+      if (this.listTask === task && task.signal.reason?.name !== "AbortError")
+        this.set({ listError: failure(task.signal.reason || error) })
+    } finally {
+      clearTimeout(timer)
+      if (this.listTask === task) {
+        this.listTask = undefined
+        this.set({ listing: false })
+        this.sync.schedule()
+      }
+    }
+  }
+
+  private async refreshVisible(signal: AbortSignal, immediate: boolean) {
+    const { current } = this.view
+    const refresh = () =>
+      withReadBudget(signal, 8000, (child) => this.updateList(child, undefined, true))
+    const due = immediate || Date.now() - this.lastListRead >= 24000
+    let listFailure: unknown
+    if (due) {
+      try {
+        await refresh()
+      } catch (error) {
+        signal.throwIfAborted()
+        listFailure = error
+      }
+    }
+    if (current && !current.projectId && !this.view.missing && this.view.history === "ready") {
+      const changed = await this.refreshHistory(current, signal, "sync")
+      if (changed && !due) await refresh()
+    }
+    if (listFailure) throw listFailure
+  }
+
+  private async refreshHistory(
+    session: Session,
+    signal: AbortSignal,
+    mode: "initial" | "older" | "reload" | "queue" | "sync",
+  ) {
+    const { received, changed } = await this.repo.history(
+      session,
+      signal,
+      mode,
+      !!this.outbox.pending(session.id),
+    )
+    signal.throwIfAborted()
+    const notice = this.outbox.reconcile(session, received)
+    if (notice !== undefined) this.set({ notice })
+    return changed
+  }
+
+  async loadHistory(mode: "initial" | "older" | "reload" | "queue" = "reload") {
+    const { connected, current, history } = this.view
+    if (!connected || !current || current.projectId || this.sendTask || this.readTask) return
+    this.sync.stop()
+    clearTimeout(this.queueTimer)
+    const task = new AbortController()
+    const background = mode === "queue"
+    const timer = readDeadline(task, background ? this.outbox.pending(current.id)?.until : undefined)
+    this.readTask = task
+    // A queue poll must leave a failed initial read visible until it succeeds.
+    // Otherwise a second failure can leave the view stuck on "loading".
+    const initial = !background && (mode === "initial" || history === "failed")
+    this.set({
+      reading: true,
+      history: initial ? "loading" : history,
+      notice: background ? this.view.notice : "",
+    })
+    try {
+      await this.refreshHistory(current, task.signal, initial ? "initial" : mode)
+      if (this.readTask === task) {
+        this.set({
+          history: "ready",
+          notice: background && history === "failed" ? "" : this.view.notice,
+        })
+      }
+      return true
+    } catch (error) {
+      if (this.readTask !== task || background || task.signal.reason?.name === "AbortError") return
+      this.set({ history: initial ? "failed" : history, notice: failure(task.signal.reason || error) })
+    } finally {
+      clearTimeout(timer)
+      if (this.readTask === task) {
+        this.readTask = undefined
+        this.set({ reading: false })
+        this.scheduleQueue()
+        this.sync.schedule()
+      }
+    }
+  }
+
+  private scheduleQueue() {
+    clearTimeout(this.queueTimer)
+    const { current, connected } = this.view
+    if (!connected || !current || document.hidden || this.readTask) return
+    const pending = this.outbox.pending(current.id)
+    if (!pending || !pending.until) return
+    const remaining = pending.until - Date.now()
+    if (remaining <= 0) return this.outbox.track(current.id, { ...pending, until: 0 })
+    this.queueTimer = setTimeout(
+      () => {
+        if (Date.now() >= pending.until) this.outbox.track(current.id, { ...pending, until: 0 })
+        else void this.loadHistory("queue")
+      },
+      Math.min(3000, remaining),
+    )
+  }
+
+  stopTracking() {
+    const { current } = this.view
+    if (!current) return
+    this.outbox.track(current.id)
+    clearTimeout(this.queueTimer)
+    this.sync.schedule()
+  }
+
+  async submit(live?: (event: LiveEvent) => void) {
+    const { current, connected, missing, history } = this.view
+    if (
+      !current ||
+      !connected ||
+      missing ||
+      history !== "ready" ||
+      this.sendTask ||
+      this.readTask ||
+      this.outbox.pending(current.id)
+    )
+      return
+    const { text, offer } = this.outbox.draft(current.id) ?? {}
+    if (!text?.trim() || (!live && !offer)) return
+    this.sync.stop()
+    this.listTask?.abort()
+    this.listTask = undefined
+    const task = new AbortController()
+    this.sendTask = task
+    this.set({ sending: live ? "send" : "queue", listing: false, notice: "" })
+    const timer = setTimeout(
+      () => {
+        task.abort(new DOMException("等待回复超时，请刷新对话核对发送结果", "TimeoutError"))
+      },
+      live ? 330000 : 30000,
+    )
+    const delivery = {
+      session: current,
+      text,
+      signal: task.signal,
+      repo: this.repo,
+      outbox: this.outbox,
+    }
+    try {
+      const notice = live
+        ? await sendMessage(delivery, live, (session) => this.set({ current: session }))
+        : await enqueue(delivery, offer!)
+      if (this.sendTask === task) this.set({ notice })
+    } catch (error) {
+      if (this.sendTask === task) this.set({ notice: failure(error) })
+    } finally {
+      clearTimeout(timer)
+      if (this.sendTask === task) {
+        this.sendTask = undefined
+        this.set({ sending: undefined })
+        this.scheduleQueue()
+        this.sync.schedule()
+      }
+    }
+  }
+}
