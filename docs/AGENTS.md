@@ -24,3 +24,4 @@
 ## 文档索引
 
 - [功能规划](TODOs.md) — 新增功能或调整验收条件时，更新对应条目。
+- [DSH 续聊实验](testing/dsh-session-roundtrip.md) — 复跑本地会话读取和原会话续聊，核对 Windows 验收条件。

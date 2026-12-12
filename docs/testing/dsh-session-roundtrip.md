@@ -1,0 +1,120 @@
+# DSH 本地历史与远程原会话续聊实验
+
+本实验验证 SessionHub 能否打开 Windows 上由 DeepSeek Harness（DSH）创建的旧会话，并让远程发出的消息由本机 DSH 写入同一条会话。以原生会话 ID、工作目录和 DSH 重新读取到的消息为准。
+
+## 实验采用的接入方式
+
+Windows 桌面旧会话优先验证 **本机 DSH Web Host**。SessionHub 代理可以通过已安装的 `dsh` 启动 Host，读取历史和发消息都交给同一个 DSH 进程。Linux 已验证这条路径能续聊默认 `standard` 预设的 Web 会话。相同版本的 headless 拒绝恢复这些会话。Windows 桌面会话能否沿用原预设仍待真机验证。
+
+| 用途 | 做法 | 依据与边界 |
+| --- | --- | --- |
+| 桌面旧会话的读写 | 用同一系统用户、`DSH_HOME` 和兼容版本启动 `dsh --profile web --no-open`。代理经本机回环地址调用 `session/list`、`session/events` 和 `session/projections` 读取会话，调用 `session/prompt` 和 `session/wait` 提交消息并等待结果。 | DSH Host 负责历史分页、按原 ID 加载会话和提交消息。`session/prompt` 的接收回执只表示输入已入队，仍需读取原会话确认最终回复。Host 接口按实验版本验证，每次升级复跑。启动链接和会话 Cookie 留在本机。[Web Host 启动文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/web-app/README.md) · [会话控制器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/api/session-controller/README.md) |
+| 代理直接读取本地文件 | 若需要在 DSH Host 停止时浏览，可提取 CC Switch `v4.0.45` 的 DSH 只读模块，编进代理。按用户实际使用的 `DSH_HOME` 定位默认 `sessions` 目录，未设置时使用 `~/.dsh/sessions`。 | 上游 Rust 代码选择每个会话目录中最高代数的 `session.vN.jsonl` 或 `.jsonl.zstd`，支持连续压缩帧和正在追加的不完整尾部。提取时接入代理的会话类型、路径配置和正文转换。复制源码时随发行物保留 MIT 许可和版权声明。[读取实现](https://github.com/farion1231/cc-switch/blob/v4.0.45/src-tauri/src/session_manager/providers/dsh.rs) · [MIT 许可](https://github.com/farion1231/cc-switch/blob/v4.0.45/LICENSE) |
+| 兼容会话的一次性续聊 | 以原工作目录为子进程工作目录，沿用同一用户的 `DSH_HOME`，调用 `dsh --profile headless --session-id … --json -`。通过标准输入传正文。 | 适用于 headless 能加载的会话，已实测可继续 headless 创建的旧记录。在 `0.2.2-rc.5` 上，默认 Web `standard` 会话被拒绝。该版本的 headless 默认停用已保存的 GUI 登录和 API Key。合成会话兼容性与真实登录分别记录。[CLI 用法](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.zh.md#dsh-headless) · [Headless 凭据与续聊](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.zh.md) |
+| 交互式审批与其他接入面 | 若需通过 SDK 回答网页上的工具审批或 DSH 提问，验证 SDK 是否能恢复目标应用创建的原会话。 | SDK 有审批回调及 `resumeSession`。SDK 的 `session/query` 提交输入。ACP 能列出可恢复的根会话，提交新消息并接收新事件，恢复时不重放旧正文。[SDK 客户端](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/client/README.md) · [SDK 协议](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/protocol/README.md) · [ACP 接口](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md) |
+
+用户侧安装项是 SessionHub 代理与可运行的 DSH CLI。Windows 可以安装独立 npm CLI，也可以使用 DSH 桌面端注册的命令。后者使用桌面安装包中的运行时，退出桌面窗口后 CLI 仍可运行。核对 `Get-Command dsh -All` 选中的入口和 `dsh --version`，避免读写时用了不同发布版本或不同用户配置。[CLI 安装包](https://www.npmjs.com/package/@deepseek-ai/dsh) · [桌面端注册 CLI](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
+
+DSH 的 `0.2.2-rc.5` 发布源码说明桌面端和 CLI 共享 `DSH_HOME` 下的会话、工作区和凭据。`desktop` 和 `web` 各自加载插件与预设。因此验收时同时核对数据目录和 Web Host 能加载的预设，尤其是桌面端配置过自定义插件或预设的会话。[发布版桌面说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/README.md#L386)
+
+同一次发送生成一个 `requestId`。代理重试时保留原生会话 ID、`requestId` 和原消息内容。用户编辑后再次提交时生成新 ID。代理先在当前会话中核对请求 ID 和正文，直接返回已结束轮次的结果。分支会话中从父会话继承的消息只供阅读。需要提交时，DSH 会从原会话事件恢复已接收的请求 ID，再次收到时可以返回 `accepted`。代理在 `session/wait` 返回后核对目标轮次的写回，避免把其他轮次的等待状态当成当前请求的结果。[发布版请求接收源码](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/api/session-controller/src/commands.ts#L390)
+
+直接读文件的范围先限定在默认 JSONL 持久化。DSH 还支持可选 SQLite 持久化和自定义存储根目录。若用户配置了其他后端，应显示本次读取范围或兼容性提示。CC Switch 读取器有 128 MiB 上限，只识别带代数的文件名，并跳过目录链接。无法解析的单条会话应能与空会话或扫描失败区分。[DSH 持久化说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/persistence.md) · [CC Switch 读取器](https://github.com/farion1231/cc-switch/blob/v4.0.45/src-tauri/src/session_manager/providers/dsh.rs)
+
+## 自动回归测试
+
+以下命令在 SessionHub 仓库根目录运行。默认执行 `go test -count=1 ./...`，无需安装 DSH。测试覆盖工作目录、跨页拼接、请求重试、分支继承、回复归属和模型错误码。[进程测试](../../local-proxy/cmd/sessionhub/serve_test.go)会启动临时 Host，检查正常关闭和意外退出两种情况。系统禁止监听回环地址时，该测试会显示 `SKIP`。Windows 还会验证带中文和空格路径的 `.cmd` 启动器及子进程退出。
+
+要跑[真实 Web Host 集成测试](../../local-proxy/internal/dsh/roundtrip_test.go)，准备好 `dsh` 版本 `0.2.2-rc.5` 和本机回环端口。测试创建临时的 `DSH_HOME`、两个会话及本地模型桩，无需登录。在 Linux 上执行以下命令。
+
+```sh
+SESSIONHUB_TEST_DSH=dsh go test -count=1 -v ./local-proxy/internal/dsh -run TestWebHostRoundTrip
+```
+
+在 Windows PowerShell 中执行以下命令。若启动器不在 `PATH` 上，将 `dsh` 换成 `dsh.cmd` 或 `dsh.exe` 的完整路径。
+
+```powershell
+$previousDsh = $env:SESSIONHUB_TEST_DSH
+try {
+    $env:SESSIONHUB_TEST_DSH = 'dsh'
+    go test -count=1 -v ./local-proxy/internal/dsh -run TestWebHostRoundTrip
+} finally {
+    $env:SESSIONHUB_TEST_DSH = $previousDsh
+}
+```
+
+预期看到 `PASS: TestWebHostRoundTrip`。未设置环境变量时该用例会显示 `SKIP`。测试使用会话 A 和对照会话 B，依次检查以下行为。
+
+1. A 通过 `working_directory` 切换到子目录。另一个 Host 可以读取 A，写入时收到占用提示。
+2. 释放占用后向 A 发送追问，回执中的 `cwd` 指向子目录。此时取回已完成的上一轮能成功，另一条新消息收到 HTTP `409`。
+3. 在模型回复前断开 HTTP，使用相同的 `requestId` 和原文重试。重启 Host 后按子目录筛选，再重试一次。模型只收到一次追问，A 只增加一轮问答，B 保持原样。
+4. 让 A 的下一轮等待用户回答，再取回刚才的追问。代理返回追问的原轮次 ID、回复和完成事件，等待中的轮次保持原状。
+
+## Windows 复跑步骤
+
+1. 用普通 Windows 用户准备一个路径含空格或中文的测试工作区。在 DSH 桌面版新建两条对话 A、B，分别发包含 `DSH-会话-A` 和 `DSH-会话-B` 的短消息。等两轮完成，记录两个原生 ID、工作目录、DSH 版本和数据目录。退出桌面端，再开始续聊验证。
+2. 在同一 Windows 用户的 PowerShell 中，从任意目录运行下面两条命令。记录选中的 DSH 命令位置与版本。使用自定义数据目录时，代理启动 `dsh` 时使用同一个 `DSH_HOME`。
+
+   ```powershell
+   Get-Command dsh -All
+   dsh --version
+   ```
+
+3. 在 PowerShell 切换到 A 的原工作目录。先启动同版本的 DSH Web Host，临时使用本机回环地址和随机端口。在同一台 Windows 上打开命令输出的本地链接，查看 A 的原文，发一条包含 `LOCAL-CHECK-A` 的追问。随后关闭 Web Host，重新打开桌面版，确认同一条会话能看到这轮问答，再关闭桌面版。若旧会话不可见或无法续聊，记录实际存储目录、Agent 预设和错误。
+
+   ```powershell
+   dsh --profile web --no-open --host 127.0.0.1 --port 0
+   ```
+
+4. 在放有 `sessionhub.exe` 的目录中打开 PowerShell，运行下列命令。将 `SESSION_ID_A` 换成 A 的原 ID。确认旧消息包含 `LOCAL-CHECK-A` 后再执行两次发送。两次使用同一个请求 ID。重新打开桌面版后，A 只能多一轮问答，B 的消息数不变。每次从头复跑时重新生成请求 ID。
+
+   ```powershell
+   .\sessionhub.exe list -agent dsh
+   .\sessionhub.exe history -agent dsh SESSION_ID_A
+   $requestId = [Guid]::NewGuid().ToString('N')
+   .\sessionhub.exe send -agent dsh -request-id $requestId SESSION_ID_A "Reply with PROXY-CHECK-A"
+   .\sessionhub.exe send -agent dsh -request-id $requestId SESSION_ID_A "Reply with PROXY-CHECK-A"
+   .\sessionhub.exe history -agent dsh SESSION_ID_A
+   ```
+
+5. 用下表验证本机能覆盖的异常情况。记录实际使用的 `DSH_HOME`、版本、会话 ID、工作目录、运行入口和结果。发布实验记录时仅引用测试会话与脱敏诊断。
+6. 跨设备网页仍在计划中。网页可用后，在另一台设备打开 A，核对旧消息，发「请引用会话标记，并在回复中写出 REMOTE-CHECK-A。」检查网页回复，再次打开 DSH，按 ID 核对 A 出现这一轮，B 的消息数仍相同。
+
+## 预期结果
+
+| 用例 | 操作 | 通过条件 |
+| --- | --- | --- |
+| 安装前历史 | 在代理安装前由 Windows DSH 桌面端创建 A、B，再从远程网页打开 A。 | A、B 均可列出。A 的原生 ID、原工作目录和旧消息正确，正文未串入 B。 |
+| 同一条会话续聊 | 用网页向 A 发一次追问，关闭并重新打开 DSH。 | A 的原生 ID 保持不变，原应用中出现一次用户消息和对应回复，B 未收到新消息。 |
+| 切换工作目录 | 在 DSH 中让 A 切换到一个已有子目录，关闭并重开 Host，再按子目录筛选和续聊。 | 列表和发送回执的 `cwd` 指向子目录，列表的 `originalCwd` 保留创建目录。如果当前目录已移除，代理在提交前报错。 |
+| 路径、存储与版本 | 复跑默认目录和自定义 `DSH_HOME`，包括中文或空格路径。放入受支持的压缩或未压缩记录，并提供一条无法解析的记录。 | 按实际目录读取，正常记录仍可查看，无法解析的记录有明确状态。把旧记录升级到新版 DSH 后重复检查，记录实际覆盖的日志代数。 |
+| ID 或目录失效 | 向不存在的 ID 发送，在错误工作目录恢复 A，或尝试恢复不兼容的会话。 | 操作失败时报告具体原因，没有创建替代会话或把消息交给 B。 |
+| 预设与凭据 | 使用桌面默认预设的会话和一条使用自定义预设的会话。让 Web Host 使用同一测试账号和数据目录，再检查 headless 对照。 | 兼容的会话沿用已保存的预设和权限。预设缺失、模型凭据不可用和等待审批分别显示，网页以写回结果确认续聊。 |
+| 会话被占用 | A 正由桌面端持有时，在远程网页打开它并尝试续聊。 | 旧记录仍可读取时展示历史。写入返回 `session/writer-held` 时，网页提示会话被占用，并保留待发送内容。 |
+| 断线重试 | 网页向 A 发消息后，在收到确认前断开连接。重连后使用相同 `requestId` 和原消息重发。分别在 Host 继续运行、Host 重启两种情况下复跑。 | A 中只出现一次用户消息和对应回复，B 维持原记录。代理读取原会话确认结果，再更新网页状态。 |
+| 取回已完成的回复 | 在 A 的下一轮正在生成或等待用户输入时，按上一轮请求 ID 和原文重试。 | 返回上一轮的回复和完成事件。下一轮不受影响，历史没有重复写入。 |
+| Host 意外退出 | 启动专用测试代理，在列表可用后结束它启动的测试 Host。 | 代理释放端口，以非零状态退出并提示重启。重启后可按原请求 ID 核对写回。 |
+
+## 实测结果
+
+2026-12-01，在 Linux 临时目录安装官方 npm 包 `@deepseek-ai/dsh@0.2.2-rc.5`，使用 Node.js `24.17.0`。用独立 `DSH_HOME` 确认 `dsh --version`、headless 和 ACP 的帮助输出。该发布包声明 Node.js `>=24.9.0`，实验版本与仓库 `master` 的开发版本分别记录。
+
+- 使用 ACP 启动、创建并关闭测试会话，发现保存为 `session.v4.jsonl.zstd`。重启 ACP 后，能按原 ID 列出并恢复会话，原工作目录含中文和空格。该检查没有发模型请求。
+- 用仅监听本机回环地址的模型桩和测试凭据，通过 headless 创建 A、B，退出进程后按 A 的 ID 发一次追问。模型桩收到 A 的旧消息和追问，未收到 B 的旧消息。逐帧解压确认 A 的原日志只追加一次追问和对应回复，B 的日志字节未变，会话总数仍为两条。用 Node.js `zstdDecompressSync` 一次解整份文件时，在此次环境只得到首帧，因此实验按帧读取。
+- 用不存在的会话 ID 和错误工作目录分别续聊，两个命令均失败，模型桩没有收到新请求，磁盘上没有新建替代会话。
+- 用相同版本的 DSH Web Host 和本机模型桩创建 A、B，两条都使用默认 `standard` 预设。关闭 Host 后，headless 按 A 的原 ID 续聊时报告无法加载 `standard`，模型桩没有收到请求。重启 Web Host，通过其会话接口读取 A 的旧原文并按原 ID 发追问。再次启动 Host 后，原 ID 下有一次追问和对应回复，B 的事件列表一致，两条会话的 ID 均未改变。
+- 将模拟 API Key 只保存在独立 `DSH_HOME` 的 `.credentials.yaml` 中，清除 Web Host 启动环境中的 API Key，再复跑创建、续聊和重开验证。Web Host 仍通过，说明此路径可使用 DSH 保存的 API Key。真实桌面账号登录的复用仍待验证。[DSH 本地凭据存储](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/credentials/credentials-local/README.md)
+
+2026-12-05，在 Linux 上以同一个 `0.2.2-rc.5` 发布包补测请求重试和写入占用。继续使用临时 `DSH_HOME` 和本机模型桩。
+
+- 模型生成期间向同一会话重发相同 `requestId`，两次都得到 `accepted`。目标会话只追加了一次追问和对应回复，模型桩只收到一次该追问。重启 Host 后再次提交相同 ID，仍只保留原来的一次写入。用相同 ID 提交不同正文也会得到 `accepted`，历史保留第一次的正文。
+- 第一个 Web Host 持有会话时，第二个 Web Host 可以读取旧历史，写入返回 `session/writer-held`。退出第一个 Host 后，新 Host 可以接管同一条会话。本次验证覆盖两个 Web 进程，Windows 桌面端参与的占用场景还需复跑。
+- 当时尚未接入 SessionHub 代理，测试仅覆盖 DSH 自身。
+
+2026-12-12，使用 DSH `0.2.2-rc.5`、Node.js `24.17.0` 及本机模型桩复跑 [SessionHub 代理](../../local-proxy/internal/dsh/)。
+
+- Linux 通过 CLI 和本机 HTTP 验证了按工作目录筛选、列表和历史翻页、原 ID 续聊、占用返回 HTTP `409`、断线重试以及重启后的去重。使用原请求 ID 更改正文时，代理报告不匹配。不存在的 ID 没有创建替代会话。
+- Linux 和 Wine 11 中的 Windows x64 测试程序均跑通 `TestWebHostRoundTrip`。Wine 使用 Windows 版 Node.js、带空格路径的 `dsh.cmd` 和独立数据目录。A 切换到子目录后，发送回执和重启后的列表都显示该子目录，列表保留创建目录。断线重试的追问只写入一次，B 的历史不变。
+- 两个平台都能在后续轮次生成回复或等待用户输入时取回上一轮的回复。生成期间并发提交新消息返回 HTTP `409`。
+- Linux 上让模型桩分别返回 HTTP `400` 和 `401`，代理保留了 DSH 的 `INVALID_REQUEST` 和 `AUTH` 错误码。结束独立测试用的 Web Host 后，代理停止监听，以退出码 `1` 退出并提示重启。
+- 仍待验收 Windows 真机、桌面端创建的会话、自定义预设、真实账号、桌面端参与的写入占用及跨设备网页。代理当前通过 Web Host 读取文本，未实现独立离线文件读取器。

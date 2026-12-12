@@ -18,18 +18,21 @@ import (
 	"time"
 
 	"sessionhub/local-proxy/internal/codex"
+	"sessionhub/local-proxy/internal/dsh"
 	"sessionhub/local-proxy/internal/httpapi"
 	"sessionhub/local-proxy/internal/session"
 )
 
-const usage = `SessionHub local Codex proxy
+const usage = `SessionHub local session proxy
 
   sessionhub serve [-listen 127.0.0.1:3210]
   sessionhub list [-cwd DIR] [-limit N] [-cursor CURSOR]
   sessionhub history [-limit N] [-cursor CURSOR] SESSION_ID
-  sessionhub send SESSION_ID "MESSAGE"
+  sessionhub send [-request-id ID] SESSION_ID "MESSAGE"
 
-  Each command accepts -codex EXE before positional arguments.
+  All commands accept -agent codex (default) or -agent dsh.
+  Use -codex EXE or -dsh EXE before positional arguments.
+  Only DSH supports -request-id. Reuse it with the same message on retry.
   serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.`
 
 func main() {
@@ -50,16 +53,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, usage) }
-	var adapter codex.Adapter
-	adapter.Stderr = stderr
-	flags.StringVar(&adapter.Executable, "codex", "", "path to the Codex executable")
+	agent := flags.String("agent", "codex", "codex or dsh")
+	codexPath := flags.String("codex", "", "path to the Codex executable")
+	dshPath := flags.String("dsh", "", "path to the DSH executable")
+	var requestID *string
+	if command == "send" {
+		flags.Func("request-id", "DSH request ID for retries", func(id string) error {
+			requestID = &id
+			return session.ValidateRequestID(id)
+		})
+	}
 	var page session.PageOptions
 	var listen, cwd string
 	if command == "serve" {
 		flags.StringVar(&listen, "listen", "127.0.0.1:3210", "local address")
 	}
 	if command == "list" {
-		flags.StringVar(&cwd, "cwd", "", "original working directory")
+		flags.StringVar(&cwd, "cwd", "", "session working directory")
 	}
 	if command == "list" || command == "history" {
 		flags.IntVar(&page.Limit, "limit", session.DefaultPageSize, "page size")
@@ -71,34 +81,67 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	positionals := flags.Args()
-	encoder := json.NewEncoder(stdout)
-	var result any
-	var err error
 	switch command {
 	case "serve":
 		if len(positionals) != 0 {
 			return errors.New("serve takes flags only")
 		}
-		return serve(ctx, adapter, listen, stderr)
+		host, _, err := net.SplitHostPort(listen)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return errors.New("-listen requires a loopback IP address and port, for example 127.0.0.1:3210")
+		}
 	case "list":
 		if len(positionals) != 0 || page.Limit < 1 {
 			return errors.New("list takes flags only and requires a positive limit")
 		}
-		result, err = adapter.ListSessions(ctx, cwd, page)
 	case "history":
 		if len(positionals) != 1 || page.Limit < 1 {
 			return errors.New("history requires one session ID and a positive limit")
 		}
-		result, err = adapter.ReadSessionHistory(ctx, positionals[0], page)
 	case "send":
 		if len(positionals) != 2 {
 			return errors.New("send requires a session ID and one quoted message")
 		}
-		return adapter.SendSessionMessage(ctx, positionals[0], positionals[1], func(event session.Event) error {
-			return encoder.Encode(event)
-		})
 	default:
 		return fmt.Errorf("unknown command %q; run sessionhub help", command)
+	}
+	var adapter session.Adapter
+	var hostExit <-chan error
+	switch *agent {
+	case "codex":
+		if *dshPath != "" || requestID != nil {
+			return errors.New("-dsh and -request-id require -agent dsh")
+		}
+		adapter = codex.Adapter{Executable: *codexPath, Stderr: stderr}
+	case "dsh":
+		if *codexPath != "" {
+			return errors.New("-codex requires -agent codex")
+		}
+		host, err := dsh.Start(ctx, *dshPath)
+		if err != nil {
+			return err
+		}
+		defer host.Close()
+		adapter = host
+		hostExit = host.Exited()
+	default:
+		return errors.New("-agent must be codex or dsh")
+	}
+
+	encoder := json.NewEncoder(stdout)
+	var result any
+	var err error
+	switch command {
+	case "serve":
+		return serve(ctx, adapter, listen, stderr, hostExit)
+	case "list":
+		result, err = adapter.ListSessions(ctx, cwd, page)
+	case "history":
+		result, err = adapter.ReadSessionHistory(ctx, positionals[0], page)
+	case "send":
+		return session.Send(ctx, adapter, positionals[0], positionals[1], requestID, func(event session.Event) error {
+			return encoder.Encode(event)
+		})
 	}
 	if err != nil {
 		return err
@@ -107,11 +150,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return encoder.Encode(result)
 }
 
-func serve(ctx context.Context, adapter session.Adapter, address string, stderr io.Writer) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("-listen requires a loopback IP address and port, for example 127.0.0.1:3210")
-	}
+func serve(ctx context.Context, adapter session.Adapter, address string, stderr io.Writer, hostExit <-chan error) error {
 	token := os.Getenv("SESSIONHUB_TOKEN")
 	generated := token == ""
 	if generated {
@@ -141,18 +180,26 @@ func serve(ctx context.Context, adapter session.Adapter, address string, stderr 
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
+	var failure error
 	select {
-	case err = <-serveErr:
+	case err := <-serveErr:
+		return err
 	case <-ctx.Done():
-		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(deadline); err != nil {
-			_ = server.Close()
+	case exitErr := <-hostExit:
+		if ctx.Err() == nil {
+			failure = errors.New("DSH Web Host exited unexpectedly. Restart the proxy with the original serve command")
+			if exitErr != nil {
+				failure = fmt.Errorf("%v (%w)", failure, exitErr)
+			}
 		}
-		err = <-serveErr
 	}
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+	deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := server.Shutdown(deadline); err != nil {
+		_ = server.Close()
 	}
-	return err
+	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return failure
 }

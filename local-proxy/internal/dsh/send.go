@@ -1,0 +1,233 @@
+package dsh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"sessionhub/local-proxy/internal/session"
+)
+
+func (a *Adapter) SendSessionMessage(ctx context.Context, id, text string, emit func(session.Event) error) error {
+	return a.send(ctx, id, text, nil, false, emit)
+}
+
+func (a *Adapter) SendSessionMessageWithID(ctx context.Context, id, text, requestID string, emit func(session.Event) error) error {
+	return a.send(ctx, id, text, &requestID, false, emit)
+}
+
+func (a *Adapter) ReplaySessionMessage(ctx context.Context, id, text, requestID string, emit func(session.Event) error) error {
+	return a.send(ctx, id, text, &requestID, true, emit)
+}
+
+func (a *Adapter) send(ctx context.Context, id, text string, suppliedID *string, readOnly bool, emit func(session.Event) error) error {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(text) == "" {
+		return fmt.Errorf("%w: session ID and text are required", session.ErrInvalid)
+	}
+	if suppliedID != nil {
+		if err := session.ValidateRequestID(*suppliedID); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	cwd, err := a.workingDirectory(ctx, id)
+	if err != nil {
+		return err
+	}
+	var requestID string
+	var result turn
+	if suppliedID != nil {
+		requestID = *suppliedID
+		result, err = a.requestTurn(ctx, id, requestID, text)
+	} else {
+		requestID, err = newID()
+	}
+	if err != nil {
+		return err
+	}
+
+	// A finished request needs neither a writer nor an idle session.
+	replay := result.finished()
+	if !replay {
+		if readOnly {
+			return session.ErrBusy
+		}
+		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+			return fmt.Errorf("DSH working directory is unavailable: %q", cwd)
+		}
+		if err := a.submit(ctx, id, requestID, text); err != nil {
+			return err
+		}
+	}
+	if err := emit(session.Event{Type: "turn.accepted", SessionID: id, Cwd: cwd, RequestID: requestID}); err != nil {
+		return err
+	}
+	if !replay {
+		result, err = a.waitForTurn(ctx, id, requestID, text)
+		if err != nil {
+			return err
+		}
+	}
+	return result.emitResult(id, requestID, emit)
+}
+
+func (a *Adapter) submit(ctx context.Context, id, requestID, text string) error {
+	// The native Host resolves the existing session's workspace and preset.
+	// It persists requestId even when the caller loses the first response.
+	var receipt struct {
+		Accepted bool `json:"accepted"`
+	}
+	if err := a.call(ctx, "session/prompt", map[string]any{
+		"sessionId": id, "requestId": requestID, "mode": "queue",
+		"content": []block{{Type: "text", Text: text}},
+	}, &receipt); err != nil {
+		return err
+	}
+	if !receipt.Accepted {
+		return errors.New("DSH did not accept the prompt")
+	}
+	return nil
+}
+
+func (t turn) finished() bool {
+	return t.ID != "" && t.Status != "inProgress"
+}
+
+func (t turn) emitResult(id, requestID string, emit func(session.Event) error) error {
+	if t.ErrorCode != "" {
+		failure := fmt.Errorf("DSH turn failed (%s): %s", t.ErrorCode, failureHint(t.ErrorCode))
+		if err := emit(session.Event{
+			Type: "turn.error", SessionID: id, TurnID: t.ID, RequestID: requestID,
+			Message: failure.Error(), ErrorCode: t.ErrorCode, Terminal: true,
+		}); err != nil {
+			return err
+		}
+		return failure
+	}
+	if t.Status != "completed" {
+		return fmt.Errorf("DSH turn ended with status %q", t.Status)
+	}
+	replied := false
+	for _, it := range t.Items {
+		if it.Type != "agentMessage" {
+			continue
+		}
+		replied = true
+		data, err := json.Marshal(map[string]any{"threadId": id, "turnId": t.ID, "item": it})
+		if err != nil {
+			return err
+		}
+		if err := emit(session.Event{Type: "dsh.event", Method: "item/completed", SessionID: id, TurnID: t.ID, RequestID: requestID, Params: data}); err != nil {
+			return err
+		}
+	}
+	if !replied {
+		return errors.New("DSH turn has no assistant reply")
+	}
+	data, err := json.Marshal(map[string]any{"threadId": id, "turn": map[string]string{"id": t.ID, "status": t.Status}})
+	if err != nil {
+		return err
+	}
+	return emit(session.Event{Type: "dsh.event", Method: "turn/completed", SessionID: id, TurnID: t.ID, RequestID: requestID, Params: data, Terminal: true})
+}
+
+// Do not forward raw provider diagnostics from the session log.
+func failureHint(code string) string {
+	switch code {
+	case "AUTH", "INVALID_CREDENTIAL", "MISSING_CREDENTIAL", "ACCOUNT_SIGN_IN_REQUIRED", "ACCOUNT_TOKEN_INVALID":
+		return "check the model credentials in DSH"
+	case "INVALID_REQUEST":
+		return "check the request input and model settings"
+	default:
+		return "check the failed turn in DSH"
+	}
+}
+
+func (a *Adapter) workingDirectory(ctx context.Context, id string) (string, error) {
+	items, err := a.summaries(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, item := range items {
+		if item.ID != id {
+			continue
+		}
+		// Inactive sessions may only have a partial or stale listing hint.
+		if item.Projections.Kind != "sequenced" {
+			var current projections
+			if err := a.call(ctx, "session/projections", map[string]string{"sessionId": id}, &current); err != nil {
+				return "", err
+			}
+			if current.Kind != "sequenced" {
+				return "", errors.New("cannot confirm the working directory. Reopen the session in DSH")
+			}
+			item.Projections = current
+		}
+		return item.directory(), nil
+	}
+	return "", session.ErrNotFound
+}
+
+func (a *Adapter) waitForTurn(ctx context.Context, id, requestID, text string) (turn, error) {
+	for {
+		var result struct {
+			Reason string `json:"reason"`
+			State  struct {
+				Pending []string `json:"pendingInput"`
+			} `json:"state"`
+		}
+		if err := a.call(ctx, "session/wait", map[string]any{"sessionId": id, "timeoutMs": 10000, "maxMessages": 1}, &result); err != nil {
+			return turn{}, err
+		}
+		// Wait reports the state of the whole session. Another request can
+		// already be running or waiting for input when this one finishes.
+		t, err := a.requestTurn(ctx, id, requestID, text)
+		if err != nil || t.finished() {
+			return t, err
+		}
+		switch result.Reason {
+		case "idle":
+			if t.ID == "" {
+				return turn{}, errors.New("DSH did not write the requested user message")
+			}
+			return turn{}, errors.New("DSH is idle but the requested turn has not finished")
+		case "input-required":
+			return turn{}, fmt.Errorf("DSH input-required: %s", strings.Join(result.State.Pending, ", "))
+		case "timeout":
+			continue
+		default:
+			return turn{}, fmt.Errorf("unknown DSH wait result %q", result.Reason)
+		}
+	}
+}
+
+// An idle Host or an old assistant message alone is not proof of delivery.
+// A replay may refer to a turn older than the most recently completed one.
+func (a *Adapter) requestTurn(ctx context.Context, id, requestID, text string) (turn, error) {
+	var match turn
+	var mismatch bool
+	err := a.walkTurns(ctx, id, "", false, func(t turn) bool {
+		for i, it := range t.Items {
+			if it.Type == "userMessage" && it.RequestID == requestID {
+				match = t
+				match.Items = t.Items[i+1:]
+				mismatch = it.Content[0].Text != text
+				return false
+			}
+		}
+		return true
+	})
+	if err != nil {
+		return turn{}, err
+	}
+	if mismatch {
+		return turn{}, fmt.Errorf("%w: DSH requestId already belongs to a different message", session.ErrInvalid)
+	}
+	return match, nil
+}

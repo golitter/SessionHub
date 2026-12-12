@@ -200,3 +200,71 @@ func TestFailedStreamEmitsOneTerminalEvent(t *testing.T) {
 		})
 	}
 }
+
+type retryableSessions struct {
+	stubSessions
+}
+
+func (s retryableSessions) SendSessionMessageWithID(_ context.Context, id, text, requestID string, emit func(session.Event) error) error {
+	return emit(session.Event{Type: "turn.accepted", SessionID: id, RequestID: requestID, Message: text})
+}
+
+func TestRetryableSend(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		adapter session.Adapter
+		body    string
+		status  int
+	}{
+		{"retry", retryableSessions{}, `{"text":"继续", "requestId":"same-id"}`, 200},
+		{"empty ID", retryableSessions{}, `{"text":"继续", "requestId":" "}`, 400},
+		{"unsupported", stubSessions{}, `{"text":"继续", "requestId":"same-id"}`, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := messageRequest()
+			request.Body = io.NopCloser(strings.NewReader(tc.body))
+			response := httptest.NewRecorder()
+			NewHandler(tc.adapter, "test-token").ServeHTTP(response, request)
+			if response.Code != tc.status {
+				t.Fatalf("status %d, body %s", response.Code, response.Body)
+			}
+			if tc.status == 200 {
+				var event session.Event
+				if err := json.Unmarshal(response.Body.Bytes(), &event); err != nil || event.SessionID != "original" || event.RequestID != "same-id" || event.Message != "继续" {
+					t.Fatalf("request identity or text lost: %v %s", err, response.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestNullRequestIDDoesNotStartANewTurn(t *testing.T) {
+	started := false
+	handler := NewHandler(stubSessions{send: func(_, _ string, _ func(session.Event) error) error {
+		started = true
+		return nil
+	}}, "test-token")
+	request := messageRequest()
+	request.Body = io.NopCloser(strings.NewReader(`{"text":"do not resend","requestId":null}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if started || response.Code != http.StatusBadRequest {
+		t.Fatalf("null requestId started a new turn: %v, HTTP %d", started, response.Code)
+	}
+}
+
+func TestDSHStreamErrorIdentifiesAcceptedRequest(t *testing.T) {
+	handler := NewHandler(stubSessions{send: func(id, _ string, emit func(session.Event) error) error {
+		if err := emit(session.Event{Type: "turn.accepted", SessionID: id, RequestID: "accepted-id"}); err != nil {
+			return err
+		}
+		return errors.New("no reply")
+	}}, "test-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, messageRequest())
+	decoder := json.NewDecoder(response.Body)
+	var accepted, terminal session.Event
+	if decoder.Decode(&accepted) != nil || decoder.Decode(&terminal) != nil || terminal.Type != "turn.error" || terminal.RequestID != "accepted-id" {
+		t.Fatalf("missing request identity in terminal error: %+v", terminal)
+	}
+}

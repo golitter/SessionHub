@@ -3,9 +3,18 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 )
 
 const DefaultPageSize = 25
+
+var (
+	ErrInvalid  = errors.New("invalid request")
+	ErrBusy     = errors.New("session is busy")
+	ErrNotFound = errors.New("session not found")
+)
 
 type Adapter interface {
 	ListSessions(ctx context.Context, cwd string, page PageOptions) (SessionPage, error)
@@ -18,6 +27,39 @@ type Adapter interface {
 	SendSessionMessage(ctx context.Context, sessionID, text string, emit func(Event) error) error
 }
 
+// RetryableSender supports replay of one native request without queuing a
+// second prompt. Never silently discard a caller's request ID.
+type RetryableSender interface {
+	SendSessionMessageWithID(ctx context.Context, sessionID, text, requestID string, emit func(Event) error) error
+}
+
+// CompletedReplayer may read a finished request while a writer holds the
+// session. It must never submit input and returns ErrBusy if no result exists.
+type CompletedReplayer interface {
+	ReplaySessionMessage(ctx context.Context, sessionID, text, requestID string, emit func(Event) error) error
+}
+
+func ValidateRequestID(id string) error {
+	if id == "" || len(id) > 128 || strings.TrimSpace(id) != id || strings.ContainsAny(id, "\r\n") {
+		return fmt.Errorf("%w: provide a non-empty requestId of up to 128 bytes without surrounding spaces or newlines", ErrInvalid)
+	}
+	return nil
+}
+
+func Send(ctx context.Context, adapter Adapter, id, text string, requestID *string, emit func(Event) error) error {
+	if requestID == nil {
+		return adapter.SendSessionMessage(ctx, id, text, emit)
+	}
+	if err := ValidateRequestID(*requestID); err != nil {
+		return err
+	}
+	sender, ok := adapter.(RetryableSender)
+	if !ok {
+		return fmt.Errorf("%w: this agent does not support requestId", ErrInvalid)
+	}
+	return sender.SendSessionMessageWithID(ctx, id, text, *requestID, emit)
+}
+
 type PageOptions struct {
 	Limit  int    `json:"limit,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
@@ -28,6 +70,7 @@ type Session struct {
 	Agent         string `json:"agent"`
 	Title         string `json:"title"`
 	Cwd           string `json:"cwd"`
+	OriginalCwd   string `json:"originalCwd,omitempty"`
 	ModelProvider string `json:"modelProvider"`
 	UpdatedAt     int64  `json:"updatedAt"`
 }
@@ -47,10 +90,12 @@ type Event struct {
 	Type      string          `json:"type"`
 	SessionID string          `json:"sessionId,omitempty"`
 	TurnID    string          `json:"turnId,omitempty"`
+	RequestID string          `json:"requestId,omitempty"`
 	Cwd       string          `json:"cwd,omitempty"`
 	Method    string          `json:"method,omitempty"`
 	Params    json.RawMessage `json:"params,omitempty"`
 	Message   string          `json:"message,omitempty"`
+	ErrorCode string          `json:"errorCode,omitempty"`
 
 	// Terminal signals that this event carries the turn's final outcome.
 	Terminal bool `json:"-"`

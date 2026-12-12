@@ -81,7 +81,8 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Text string `json:"text"`
+		Text      string          `json:"text"`
+		RequestID json.RawMessage `json:"requestId"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
@@ -94,15 +95,17 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "provide one JSON object with non-empty message text")
 		return
 	}
-	if !a.reserve(sessionID) {
-		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
-		return
+	var requestID *string
+	if body.RequestID != nil {
+		if err := json.Unmarshal(body.RequestID, &requestID); err != nil || requestID == nil {
+			writeError(w, http.StatusBadRequest, "requestId must be a string")
+			return
+		}
 	}
-	defer a.release(sessionID)
-
 	encoder := json.NewEncoder(w)
 	controller := http.NewResponseController(w)
 	var streaming, terminal bool
+	var acceptedID string
 	var writeErr error
 	emit := func(event session.Event) error {
 		if err := r.Context().Err(); err != nil {
@@ -116,6 +119,7 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		if !streaming {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			streaming = true
+			acceptedID = event.RequestID
 		}
 		if writeErr = encoder.Encode(event); writeErr != nil {
 			return writeErr
@@ -130,12 +134,21 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		}
 		return writeErr
 	}
-	err := a.adapter.SendSessionMessage(r.Context(), sessionID, body.Text, emit)
+	var err error
+	if a.reserve(sessionID) {
+		defer a.release(sessionID)
+		err = session.Send(r.Context(), a.adapter, sessionID, body.Text, requestID, emit)
+	} else if reader, ok := a.adapter.(session.CompletedReplayer); ok && requestID != nil {
+		err = reader.ReplaySessionMessage(r.Context(), sessionID, body.Text, *requestID, emit)
+	} else {
+		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
+		return
+	}
 	if err == nil || terminal || writeErr != nil || r.Context().Err() != nil {
 		return
 	}
 	if streaming {
-		_ = emit(session.Event{Type: "turn.error", SessionID: sessionID, Message: err.Error(), Terminal: true})
+		_ = emit(session.Event{Type: "turn.error", SessionID: sessionID, RequestID: acceptedID, Message: err.Error(), Terminal: true})
 	} else {
 		writeResult(w, nil, err)
 	}
@@ -172,7 +185,14 @@ func pageOptions(query url.Values) (session.PageOptions, error) {
 func writeResult(w http.ResponseWriter, result any, err error) {
 	if err != nil {
 		status := http.StatusBadGateway
-		if errors.Is(err, context.DeadlineExceeded) {
+		switch {
+		case errors.Is(err, session.ErrInvalid):
+			status = http.StatusBadRequest
+		case errors.Is(err, session.ErrBusy):
+			status = http.StatusConflict
+		case errors.Is(err, session.ErrNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, context.DeadlineExceeded):
 			status = http.StatusGatewayTimeout
 		}
 		writeError(w, status, err.Error())
