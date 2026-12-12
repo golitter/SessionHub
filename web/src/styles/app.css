@@ -851,6 +851,14 @@
     overflow: auto;
     overflow-wrap: anywhere;
   }
+  #notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 8px;
+    max-height: none;
+  }
   #queuePanel {
     display: flex;
     align-items: center;

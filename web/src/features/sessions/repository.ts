@@ -8,6 +8,7 @@ import {
   keepCompleted,
   mergeRecent,
   submitted,
+  type Receipt,
   type Timeline,
 } from "@/features/chat/timeline"
 
@@ -66,7 +67,7 @@ export class Repository {
     session: Session,
     signal: AbortSignal,
     mode: "initial" | "older" | "reload" | "sync" | "queue",
-    pending = false,
+    pending?: Receipt,
   ) {
     const previous = this.timeline(session)
     const cursor = mode === "older" ? previous.nextCursor : undefined
@@ -80,8 +81,12 @@ export class Repository {
       const awaitingWriteback =
         pending || previous.local.length > 0 || previous.provisional?.length || previous.replacingLatest
       if (sync || mode === "queue" || (mode !== "older" && awaitingWriteback)) {
-        const result = await mergeRecent(session, previous, page, (next) =>
-          this.api.history(session.id, signal, next, false, true),
+        const result = await mergeRecent(
+          session,
+          previous,
+          page,
+          (next) => this.api.history(session.id, signal, next, false, true),
+          pending,
         )
         received = result.received
         changed = result.changed

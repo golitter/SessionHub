@@ -32,7 +32,8 @@ export function Composer({ input, submit }: Props) {
   const offer = !missing && draft?.offer
   const disabled = !connected || !current || history !== "ready" || !!sending
   const text = sending === "send" ? "" : draft?.text || ""
-  const canSend = !disabled && !pending && !missing && !reading && !!text.trim()
+  const uncertain = !sending && !missing && draft?.uncertain
+  const canSend = !disabled && !pending && !missing && !reading && !uncertain && !!text.trim()
   const codex = current?.agent === "codex" && !current.projectId
   const model = codex ? current.model || "模型未知" : ""
   const value = codex && current.reasoningEffort
@@ -40,9 +41,30 @@ export function Composer({ input, submit }: Props) {
 
   return (
     <footer className="column">
-      {notice && (
+      {(notice || uncertain) && (
         <div id="notice" role="alert">
-          {notice}
+          <div className="min-w-0 max-h-[15dvh] overflow-auto">
+            {notice}
+            {uncertain && (
+              <p>
+                {uncertain.kind === "creation"
+                  ? "未能确认新会话是否已创建，请先刷新会话列表核对，避免重复创建。"
+                  : uncertain.turnId
+                    ? "Codex 已接受消息，结果待核对。请确认后再发送。"
+                    : "尚未收到发送回执，请先在原会话核对。"}
+              </p>
+            )}
+          </div>
+          {uncertain && (
+            <Button
+              variant="ghost"
+              className="min-h-9 px-2 font-medium underline"
+              disabled={disabled || reading}
+              onClick={() => workspace.allowRetry()}
+            >
+              {uncertain.kind === "creation" ? "允许重新创建" : "允许重新发送"}
+            </Button>
+          )}
         </div>
       )}
       {missing && (
@@ -52,7 +74,7 @@ export function Composer({ input, submit }: Props) {
             : "当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。"}
         </div>
       )}
-      {(pending || offer) && (
+      {(pending || offer || sending === "queue") && (
         <div id="queuePanel">
           <div>
             <p id="queueStatus" role="status">

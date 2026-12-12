@@ -5,11 +5,14 @@ import type { LiveEvent } from "./delivery"
 interface Live {
   prompt: string
   answer: string
+  accepted: boolean
 }
 function reducer(state: Live | null, event: LiveEvent): Live | null {
   switch (event.type) {
     case "start":
-      return { prompt: event.prompt, answer: "" }
+      return { prompt: event.prompt, answer: "", accepted: false }
+    case "accepted":
+      return state && { ...state, accepted: true }
     case "delta":
       return state && { ...state, answer: event.answer }
     case "end":

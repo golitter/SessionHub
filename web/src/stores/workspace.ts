@@ -88,6 +88,7 @@ export class Workspace {
     if (this.preview) return
     const lifetime = new AbortController()
     this.sync.bind(lifetime.signal)
+    this.outbox.bind(lifetime.signal)
     this.login.mount(lifetime.signal)
     document.addEventListener("visibilitychange", () => this.scheduleQueue(), {
       signal: lifetime.signal,
@@ -234,7 +235,7 @@ export class Workspace {
       session,
       signal,
       mode,
-      !!this.outbox.pending(session.id),
+      this.outbox.receipt(session.id),
     )
     signal.throwIfAborted()
     const notice = this.outbox.reconcile(session, received)
@@ -307,6 +308,15 @@ export class Workspace {
     this.sync.schedule()
   }
 
+  allowRetry() {
+    const { current, connected, missing } = this.view
+    if (!current || !connected || missing || this.sendTask || this.readTask) return
+    const draft = this.outbox.draft(current.id)
+    if (!draft?.uncertain) return
+    this.outbox.set(current.id, { text: draft.text })
+    this.set({ notice: "" })
+  }
+
   async submit(live?: (event: LiveEvent) => void) {
     const { current, connected, missing, history } = this.view
     if (
@@ -319,8 +329,10 @@ export class Workspace {
       this.outbox.pending(current.id)
     )
       return
-    const { text, offer } = this.outbox.draft(current.id) ?? {}
-    if (!text?.trim() || (!live && !offer)) return
+    const { text, uncertain } = this.outbox.draft(current.id) ?? {}
+    if (!text?.trim() || uncertain) return
+    const offer = live ? undefined : this.outbox.confirmation(current.id)
+    if (!live && !offer) return
     this.sync.stop()
     this.listTask?.abort()
     this.listTask = undefined

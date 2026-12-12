@@ -21,11 +21,13 @@ export function Answer({
   session,
   text,
   streaming = false,
+  progress,
   time,
 }: {
   session: Session
   text: string
   streaming?: boolean
+  progress?: string
   time?: string
 }) {
   return (
@@ -35,6 +37,7 @@ export function Answer({
         <div className="speaker">
           {agentName(session)}
           {time && <small>{time}</small>}
+          {progress && <small role="status">{progress}</small>}
         </div>
         {streaming ? (
           <div className={text ? "content" : "content thinking"}>{text || "正在回复…"}</div>
@@ -52,9 +55,11 @@ export function Answer({
 export const HistoryTurn = memo(function HistoryTurn({
   session,
   turn,
+  justSent,
 }: {
   session: Session
   turn: Turn
+  justSent: boolean
 }) {
   const status = turn.status === "inProgress" ? "本轮尚未结束" : "本轮未完成"
   return (
@@ -68,7 +73,12 @@ export const HistoryTurn = memo(function HistoryTurn({
           return <Question key={index} text={text || "非文本消息"} />
         }
         return item.type === "agentMessage" && item.text ? (
-          <Answer key={index} session={session} text={item.text} />
+          <Answer
+            key={index}
+            session={session}
+            text={item.text}
+            progress={justSent && item === turn.items?.at(-1) ? "已完成" : undefined}
+          />
         ) : null
       })}
       {missingOutcome(session, turn) ? (

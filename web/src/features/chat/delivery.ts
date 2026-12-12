@@ -6,7 +6,10 @@ import { rememberSession } from "@/features/sessions/catalog"
 import type { Outbox } from "./outbox"
 
 export type LiveEvent =
-  { type: "start"; prompt: string } | { type: "delta"; answer: string } | { type: "end" }
+  | { type: "start"; prompt: string }
+  | { type: "accepted" }
+  | { type: "delta"; answer: string }
+  | { type: "end" }
 
 interface Delivery {
   session: Session
@@ -67,6 +70,14 @@ export async function sendMessage(
         },
         accepted(event) {
           signal.throwIfAborted()
+          if (session.agent === "codex") {
+            const afterTurnId = repo.timeline(session).turns[0]?.id ?? null
+            outbox.set(session.id, {
+              text,
+              uncertain: { kind: "codex", text, turnId: event.turnId, afterTurnId },
+            })
+          }
+          live({ type: "accepted" })
           const cwd = event.cwd || session.cwd
           const model = session.agent === "codex" && event.model
           if (cwd === session.cwd && !model) return
@@ -90,15 +101,22 @@ export async function sendMessage(
     return ""
   } catch (error) {
     if (signal.aborted && signal.reason?.name !== "TimeoutError") return ""
-    if (error instanceof ApiError && data.requestId && data.requestId === error.finishedRequest)
-      outbox.set(session.id, { text })
-    if (session.projectId && !(error instanceof ApiError && error.status && error.status < 500))
-      return "未能确认新会话是否已创建，请先刷新会话列表核对，避免重复创建。"
-    if (!projectId && session.agent === "codex" && error instanceof ApiError && error.offer) {
-      outbox.set(session.id, { text, offer: error.offer })
-      return ""
+    if (error instanceof ApiError) {
+      if (error.finishedTurn || (data.requestId && data.requestId === error.finishedRequest)) {
+        outbox.set(session.id, { text })
+        return failure(error)
+      }
+      if (!projectId && session.agent === "codex" && error.offer) {
+        return outbox.offer(session.id, text, error.offer)
+          ? ""
+          : "另一标签页已提交新请求，本次排队确认已失效。请先核对原会话。"
+      }
+      if (error.status && (error.status < 500 || error.status === 501)) return failure(error)
     }
-    return failure(signal.reason || error)
+    // A gateway error can follow a successful turn/start with a lost reply.
+    // Before turn.accepted we have no native ID to reconcile automatically.
+    outbox.interrupted(session)
+    return session.projectId ? "" : failure(signal.reason || error)
   } finally {
     live({ type: "end" })
   }
@@ -106,15 +124,19 @@ export async function sendMessage(
 
 export async function enqueue({ session, text, outbox, repo, signal }: Delivery, requestId: string) {
   const { id } = session
-  const pending = { text, requestId, until: Date.now() + 120000 }
+  const queue = { requestId, afterTurnId: repo.timeline(session).turns[0]?.id ?? null }
+  const pending = { text, ...queue, until: Date.now() + 120000 }
+  // Consume the expiring offer before the POST. Its timer and other tabs
+  // must not invalidate the submitted request or a later user's next draft.
+  outbox.set(id, { text, queue })
   try {
     await repo.api.enqueue(id, { text, requestId }, signal)
     outbox.set(id)
     outbox.track(id, pending)
   } catch (error) {
     if (signal.aborted && signal.reason?.name !== "TimeoutError") return ""
-    outbox.set(id, { text })
     if (error instanceof ApiError) {
+      if (error.status && (error.status < 500 || error.status === 501)) outbox.set(id, { text })
       if (error.status === 409) return "排队确认已失效或已使用，请先在原会话核对。"
       if (error.status === 501) return "此版本的 Codex 不支持排队，请在原客户端继续。"
       if (error.status && error.status < 500) return failure(error)

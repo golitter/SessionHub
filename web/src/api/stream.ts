@@ -88,6 +88,11 @@ export async function readReply(
     throw failure
   }
   const turn = terminal.params?.turn
-  if (turn?.status !== "completed") throw new Error(turn?.error?.message || "本轮未完成，请刷新对话确认")
+  if (turn?.status !== "completed") {
+    const failure = new ApiError(turn?.error?.message || "本轮未完成，请刷新对话确认")
+    if (session.agent === "codex" && (turn?.status === "failed" || turn?.status === "interrupted"))
+      failure.finishedTurn = turnId
+    throw failure
+  }
   return { text: (final + partial).trimEnd(), turnId }
 }

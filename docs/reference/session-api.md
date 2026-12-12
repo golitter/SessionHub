@@ -142,6 +142,10 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 
 收到完整的结束事件后，即使连接在响应收尾时断开，也应以该事件为准。若没有结束事件，先查询历史。Codex 直接发送不按请求 ID 去重，自动重发可能导致原会话重复写入。
 
+网页将 Codex 在 `turn.accepted` 事件中返回的 `turnId` 与同一会话历史中的轮次 `id` 对照，同时核对用户消息原文。匹配且状态为 `completed` 时清空仍未编辑的输入。只有正文相同、缺少轮次 ID 或仍缺少结束记录时，不能确认成功。明确收到 `turn/completed` 且状态为 `failed` 或 `interrupted` 后保留输入，允许手动重试。
+
+Codex 的 `turn/start` 可能在代理取得轮次 ID 前已经执行。此时 HTTP `502`、`504` 或新建会话后的 `turn.error` 都可能意味着结果未知。网页保留输入，等待用户核对。已收到 `session.created` 时，重试仍使用该事件返回的原生会话 ID。
+
 ## Codex 占用与排队
 
 Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../../README.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，`/messages` 返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。共享模式在恢复前和恢复后检查状态。读到 `systemError` 时，会在同一连接查询最新一轮的状态。只有该轮有 ID 且确认为 `failed`，才允许继续当前手动发送，不会重发上一轮。若无法确认空闲则暂停直接发送。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。

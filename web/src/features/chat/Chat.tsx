@@ -81,8 +81,14 @@ export default function Chat({ choose, input, mobile }: Props) {
     if (history === "loading") return <p>正在读取会话…</p>
     if (history === "failed") return <p>读取失败，请点击右上角刷新</p>
     if (!turns.length && !live) return <p>暂无文字消息</p>
+    const lastSent = timeline.local.at(-1)?.turn ?? (timeline.replacingLatest && timeline.turns[0])
     return turns.map((turn, i) => (
-      <HistoryTurn key={turn.id || "unknown:" + i} session={current} turn={turn} />
+      <HistoryTurn
+        key={turn.id || "unknown:" + i}
+        session={current}
+        turn={turn}
+        justSent={!live && lastSent === turn}
+      />
     ))
   }
 
@@ -111,7 +117,12 @@ export default function Chat({ choose, input, mobile }: Props) {
             {current && live && (
               <>
                 <Question text={live.prompt} />
-                <Answer session={current} text={live.answer} streaming />
+                <Answer
+                  session={current}
+                  text={live.answer}
+                  streaming
+                  progress={live.answer ? "生成中" : live.accepted ? "已接受" : "发送中"}
+                />
               </>
             )}
           </div>

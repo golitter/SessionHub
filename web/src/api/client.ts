@@ -11,6 +11,7 @@ export class ApiError extends Error {
   status?: number
   offer?: string
   finishedRequest?: string
+  finishedTurn?: string
 }
 
 export const noReply = "本轮已结束，但没有文字回复。请先核对原会话，重新发送会开启新一轮。"
