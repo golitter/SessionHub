@@ -2252,3 +2252,24 @@ test("DSH displays the working directory confirmed at acceptance without waiting
   await button(page, "会话详情").click();
   assert.match(await page.getByRole("dialog").innerText(), /新目录[^]*中文项目/);
 });
+
+test("raw HTML and reference links preserve literal content and destination", async t => {
+  const page = await open(t);
+  const raw = "<div>价格和公式 $x$</div>\n\n<pre>\n  a\n  b\n</pre>\n\n[详情][doc]\n\n[doc]: https://example.invalid/doc";
+  await connect(page, "codex", r => stream(r, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply(raw) } }, completed,
+  ]));
+  await page.locator("#message").fill("查看原文");
+  await button(page, "发送消息").click();
+  const body = page.locator("#log .answer .content").nth(1);
+  await body.and(page.locator(".markdown")).waitFor();
+  const text = await body.innerText();
+  assert.match(text, /<\/div>\n+<pre>/);
+  assert.ok(text.includes("<pre>\n  a\n  b\n</pre>"));
+  assert.equal(await body.locator("a, img").count(), 0);
+  assert.deepEqual({
+    marker: text.includes("\uE000"),
+    source: text.includes("<div>价格和公式 $x$</div>"),
+    destination: text.includes("https://example.invalid/doc"),
+  }, { marker: false, source: true, destination: true });
+});

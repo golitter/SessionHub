@@ -15,6 +15,38 @@ it("keeps remote markdown, HTML and raw addresses literal", () => {
   )
 })
 
+it("restores math and code verbatim in raw HTML while formatting the surrounding Markdown", () => {
+  const block = "<div>价格和公式 $x$ 与 `code`</div>"
+  const tag = '<img title="$z$" src="https://example.invalid/i">'
+  const { container } = render(<Markdown text={`${block}\n\n**说明** $y$ ${tag}`} />)
+  expect(container.textContent).toContain(block)
+  expect(container.textContent).toContain(tag)
+  expect(container.textContent).not.toContain("\uE000")
+  expect(container.querySelector("img,code")).toBeNull()
+  expect(container.querySelector("strong")?.textContent).toBe("说明")
+  expect(container.querySelectorAll("math")).toHaveLength(1)
+})
+
+it("separates raw HTML blocks while keeping tags in prose inline", () => {
+  const { getByText } = render(
+    <Markdown text={"<div>$x$</div>\n\n<pre>\n  a\n  b\n</pre>\n\n前面 <br> 后面"} />,
+  )
+  expect(getComputedStyle(getByText("<div>$x$</div>")).display).toBe("block")
+  expect(getComputedStyle(getByText("<pre> a b </pre>")).display).toBe("block")
+  expect(getComputedStyle(getByText("<br>")).display).toBe("inline")
+})
+
+it("keeps link and image references with their original destination definitions", () => {
+  const refs = "[详情][doc] ![图片][pic]"
+  const link = '[doc]: <https://example.invalid/doc> "说明 $x$"'
+  const image = "[pic]: https://example.invalid/image.png"
+  const { container } = render(<Markdown text={`${refs}\n\n${link}\n${image}`} />)
+  expect(container.textContent).toContain(refs)
+  expect(container.textContent).toContain(link)
+  expect(container.textContent).toContain(image)
+  expect(container.querySelector("a,img,math")).toBeNull()
+})
+
 it("protects multiline TeX and code with delimiters inside GFM tables", () => {
   const { container } = render(
     <Markdown text={"| A | B |\n| --- | ---: |\n| `a|b` | $x^2$ |\n\n\\[\n- y\n\\]\n\n$10、$20"} />,

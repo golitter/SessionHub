@@ -45,6 +45,9 @@ function Snippet({ language, source }: { language: string; source: string }) {
 const align = (value?: string) =>
   value === "center" ? "md-center" : value === "right" ? "md-right" : undefined
 
+// Markdown permits the same raw tag in a paragraph or as a standalone block.
+const blockParents = new Set(["root", "blockquote", "listItem", "footnoteDefinition"])
+
 // Render completed responses only. Keep arbitrary HTML and links literal,
 // including the destination. The copy button always uses the unmodified input.
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
@@ -115,7 +118,28 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   }
   return (
     <div className="content markdown">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        remarkRehypeOptions={{
+          handlers: {
+            // Raw HTML bypasses the code renderer, and reference definitions
+            // would normally disappear after resolving links and images.
+            html: (_, node, parent) => ({
+              type: "element",
+              tagName: parent && blockParents.has(parent.type) ? "div" : "span",
+              properties: { className: ["whitespace-pre-wrap"] },
+              children: [{ type: "text", value: restore(node.value) }],
+            }),
+            definition: (_, node) => ({
+              type: "element",
+              tagName: "p",
+              properties: {},
+              children: [{ type: "text", value: original({ node }) }],
+            }),
+          },
+        }}
+        components={components}
+      >
         {source}
       </ReactMarkdown>
     </div>
