@@ -103,6 +103,7 @@ func testRelayServer(t *testing.T) (string, <-chan *websocket.Conn) {
 }
 
 func TestServeConnectsAndRelaysProjects(t *testing.T) {
+	isolateProjectConfig(t)
 	url, peers := testRelayServer(t)
 	t.Setenv("SESSIONHUB_PROXY_TOKEN", testProxyToken)
 	t.Setenv("SESSIONHUB_TOKEN", "test-local")
@@ -143,6 +144,20 @@ func TestServeConnectsAndRelaysProjects(t *testing.T) {
 		}
 		if want == "chunk" && !bytes.Contains(frame.Data, []byte(`"name":"`+filepath.Base(dir)+`"`)) {
 			t.Fatalf("missing configured project: %s", frame.Data)
+		}
+		if want == "chunk" {
+			var choices struct {
+				Assistants []struct {
+					ID, Agent   string
+					Independent bool
+				}
+			}
+			if err := json.Unmarshal(frame.Data, &choices); err != nil || len(choices.Assistants) != 1 {
+				t.Fatalf("missing independent assistant: %s", frame.Data)
+			}
+			if a := choices.Assistants[0]; a.ID != "independent" || a.Agent != "codex" || !a.Independent {
+				t.Fatalf("unexpected assistant: %+v", a)
+			}
 		}
 	}
 	if pong != "alive" {

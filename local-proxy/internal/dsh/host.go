@@ -28,6 +28,8 @@ type Adapter struct {
 	parents atomic.Pointer[subagentParents]
 }
 
+func (*Adapter) Agent() string { return "dsh" }
+
 // Exited reports the child process result, including a clean but unexpected exit.
 func (a *Adapter) Exited() <-chan error { return a.exited }
 

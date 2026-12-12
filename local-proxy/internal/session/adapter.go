@@ -108,6 +108,8 @@ type Session struct {
 	Agent             string `json:"agent"`
 	Title             string `json:"title"`
 	Cwd               string `json:"cwd"`
+	Independent       bool   `json:"independent,omitempty"`
+	HistoryProjectID  string `json:"historyProjectId,omitempty"`
 	ReadOnly          bool   `json:"readOnly,omitempty"`
 	RequiresMigration bool   `json:"requiresMigration,omitempty"`
 	Blank             bool   `json:"blank,omitempty"`
@@ -140,6 +142,7 @@ type Event struct {
 	TurnID          string          `json:"turnId,omitempty"`
 	RequestID       string          `json:"requestId,omitempty"`
 	Cwd             string          `json:"cwd,omitempty"`
+	Independent     bool            `json:"independent,omitempty"`
 	Model           string          `json:"model,omitempty"`
 	ReasoningEffort string          `json:"reasoningEffort,omitempty"`
 	Method          string          `json:"method,omitempty"`

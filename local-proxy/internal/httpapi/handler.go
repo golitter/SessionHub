@@ -20,11 +20,12 @@ import (
 const responseWriteTimeout = 15 * time.Second
 
 type api struct {
-	adapter  session.Adapter
-	projects []Project
-	mu       sync.Mutex
-	active   map[string]bool
-	offers   map[string]queueOffer
+	adapter    session.Adapter
+	projects   []Project
+	workspaces *workspaces
+	mu         sync.Mutex
+	active     map[string]bool
+	offers     map[string]queueOffer
 }
 
 func NewHandler(adapter session.Adapter, token string) http.Handler {
@@ -38,7 +39,11 @@ func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailL
 // NewRoutes provides only the business API for authenticated transports.
 // Wrap it with WithAuthentication before serving it on a local listener.
 func NewRoutes(adapter session.Adapter, projects ...Project) http.Handler {
-	api := &api{adapter: adapter, projects: append([]Project{}, projects...), active: make(map[string]bool), offers: make(map[string]queueOffer)}
+	api := &api{
+		adapter: adapter, projects: append([]Project{}, projects...),
+		active: make(map[string]bool), offers: make(map[string]queueOffer),
+	}
+	api.workspaces = newWorkspaces(adapter, api.projects)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/projects", api.listProjects)
 	mux.HandleFunc("POST /api/v1/projects/{id}/sessions", api.start)
@@ -81,6 +86,9 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.adapter.ListSessions(r.Context(), query.Get("cwd"), page)
+	if err == nil && a.workspaces != nil {
+		result.Sessions = a.workspaces.decorate(result.Sessions)
+	}
 	writeResult(w, result, err)
 }
 
@@ -210,6 +218,7 @@ func streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, send f
 		if event.RequestID != "" {
 			acceptedID = event.RequestID
 		}
+		event.Cwd = workspaceCwd(event.Cwd)
 		if writeErr = encoder.Encode(event); writeErr != nil {
 			return writeErr
 		}
@@ -269,20 +278,24 @@ func pageOptions(query url.Values) (session.PageOptions, error) {
 	return session.PageOptions{Limit: limit, Cursor: query.Get("cursor")}, nil
 }
 
+func errorStatus(err error) int {
+	switch {
+	case errors.Is(err, session.ErrInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, session.ErrBusy):
+		return http.StatusConflict
+	case errors.Is(err, session.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout
+	default:
+		return http.StatusBadGateway
+	}
+}
+
 func writeResult(w http.ResponseWriter, result any, err error) {
 	if err != nil {
-		status := http.StatusBadGateway
-		switch {
-		case errors.Is(err, session.ErrInvalid):
-			status = http.StatusBadRequest
-		case errors.Is(err, session.ErrBusy):
-			status = http.StatusConflict
-		case errors.Is(err, session.ErrNotFound):
-			status = http.StatusNotFound
-		case errors.Is(err, context.DeadlineExceeded):
-			status = http.StatusGatewayTimeout
-		}
-		writeError(w, status, err.Error())
+		writeError(w, errorStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

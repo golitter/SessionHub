@@ -15,7 +15,7 @@ import (
 func isolateProjectConfig(t *testing.T) string {
 	t.Helper()
 	base := t.TempDir()
-	for _, key := range []string{"XDG_CONFIG_HOME", "HOME", "APPDATA"} {
+	for _, key := range []string{"XDG_CONFIG_HOME", "HOME", "USERPROFILE", "APPDATA"} {
 		t.Setenv(key, base)
 	}
 	root, err := os.UserConfigDir()
@@ -72,6 +72,11 @@ func TestServeProjectConfigPrecedesHostStartup(t *testing.T) {
 		}
 	}
 	check(true) // No default file.
+	reserved := filepath.Join(os.Getenv("HOME"), ".sessionhub", "codex")
+	if err := os.MkdirAll(reserved, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "-project", reserved)
 	check(false, "-projects", file)
 	check(false, "-projects=")
 	for _, content := range []string{

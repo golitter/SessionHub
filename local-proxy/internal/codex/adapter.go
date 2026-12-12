@@ -22,6 +22,8 @@ type Adapter struct {
 	SocketPath string
 }
 
+func (Adapter) Agent() string { return "codex" }
+
 type pageResult[T any] struct {
 	Data       []T     `json:"data"`
 	NextCursor *string `json:"nextCursor"`

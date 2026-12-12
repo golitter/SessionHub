@@ -14,30 +14,48 @@ import (
 )
 
 type Project struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Agent string `json:"agent"`
-	Cwd   string `json:"cwd"`
-	dir   os.FileInfo
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Agent       string `json:"agent"`
+	Cwd         string `json:"cwd"`
+	Independent bool   `json:"independent,omitempty"`
+	dir         os.FileInfo
+}
+
+func projectID(agent, cwd string) string {
+	digest := sha256.Sum256([]byte(agent + "\x00" + cwd))
+	return hex.EncodeToString(digest[:16])
+}
+
+func (p Project) unchanged() bool {
+	info, err := directoryInfo(p.Cwd)
+	return err == nil && os.SameFile(info, p.dir)
 }
 
 // Resolve the operator's choices once. A browser may select one of these
 // IDs but never supplies a path to the agent.
 func ConfigureProjects(agent string, dirs []string) ([]Project, error) {
+	base := workspaceBase()
 	projects := make([]Project, 0, len(dirs))
 	for _, dir := range dirs {
 		if strings.TrimSpace(dir) == "" {
 			return nil, errors.New("-project requires an existing directory")
 		}
-		cwd, err := filepath.Abs(dir)
-		if err == nil {
-			cwd, err = filepath.EvalSymlinks(cwd)
-		}
+		absolute, err := filepath.Abs(dir)
 		if err != nil {
 			return nil, fmt.Errorf("-project %q: %w", dir, err)
 		}
+		cwd, err := filepath.EvalSymlinks(absolute)
+		if err != nil {
+			return nil, fmt.Errorf("-project %q: %w", dir, err)
+		}
+		if reservedDirectory(base, absolute) || reservedDirectory(base, cwd) {
+			return nil, fmt.Errorf("-project %q: ~/.sessionhub is reserved for independent sessions", dir)
+		}
 		info, err := os.Stat(cwd)
-		if err != nil || !info.IsDir() {
+		// Windows can defer reading a directory's file ID until the first
+		// SameFile call. Capture it now, before the first list or POST.
+		if err != nil || !info.IsDir() || !os.SameFile(info, info) {
 			return nil, fmt.Errorf("-project %q must be an existing directory", dir)
 		}
 		for _, previous := range projects {
@@ -45,9 +63,8 @@ func ConfigureProjects(agent string, dirs []string) ([]Project, error) {
 				return nil, fmt.Errorf("duplicate -project directory %q", dir)
 			}
 		}
-		digest := sha256.Sum256([]byte(agent + "\x00" + cwd))
 		projects = append(projects, Project{
-			ID: hex.EncodeToString(digest[:16]), Name: filepath.Base(cwd),
+			ID: projectID(agent, cwd), Name: filepath.Base(cwd),
 			Agent: agent, Cwd: cwd, dir: info,
 		})
 	}
@@ -55,7 +72,17 @@ func ConfigureProjects(agent string, dirs []string) ([]Project, error) {
 }
 
 func (a *api) listProjects(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string][]Project{"projects": a.projects})
+	available := make([]Project, 0, len(a.projects))
+	for _, p := range a.projects {
+		if p.unchanged() {
+			available = append(available, p)
+		}
+	}
+	result := map[string][]Project{"projects": available}
+	if a.workspaces != nil {
+		result["assistants"] = []Project{a.workspaces.assistant}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (a *api) start(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +92,9 @@ func (a *api) start(w http.ResponseWriter, r *http.Request) {
 			project = p
 			break
 		}
+	}
+	if project.ID == "" && a.workspaces != nil {
+		project = a.workspaces.lookup(r.PathValue("id"))
 	}
 	if project.ID == "" {
 		writeError(w, http.StatusNotFound, "unknown project")
@@ -83,23 +113,44 @@ func (a *api) start(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "this agent cannot create sessions")
 		return
 	}
-	info, err := os.Stat(project.Cwd)
-	if err != nil || !os.SameFile(info, project.dir) {
-		writeError(w, http.StatusConflict, "the configured project directory changed or is unavailable")
+	if r.Context().Err() != nil {
+		return
+	}
+	if project.Independent {
+		if err := a.workspaces.allocate(&project); err != nil {
+			writeError(w, http.StatusConflict, "cannot create a private assistant directory")
+			return
+		}
+	} else if strings.HasPrefix(project.ID, historyPrefix) {
+		if err := a.workspaces.recheck(r.Context(), a.adapter, project); err != nil {
+			// The native creator has not run yet. A client can safely retry
+			// this lookup failure without creating a duplicate session.
+			status := errorStatus(err)
+			if status == http.StatusBadGateway || status == http.StatusGatewayTimeout {
+				writeJSON(w, status, map[string]string{"code": "history_check_failed", "error": err.Error()})
+			} else {
+				writeError(w, status, err.Error())
+			}
+			return
+		}
+	}
+	if !project.unchanged() {
+		writeError(w, http.StatusConflict, "the project directory changed or is unavailable")
 		return
 	}
 
 	var id string
-	err = streamTurn(w, r, "", func(emit func(session.Event) error) error {
+	err := streamTurn(w, r, "", func(emit func(session.Event) error) error {
 		return adapter.StartSession(r.Context(), project.Cwd, input.text, func(event session.Event) error {
 			if id == "" {
-				if event.Type != "session.created" || strings.TrimSpace(event.SessionID) == "" || event.Cwd != project.Cwd {
+				if event.Type != "session.created" || strings.TrimSpace(event.SessionID) == "" || event.Cwd != project.Cwd || !project.unchanged() {
 					return errors.New("the agent did not confirm the requested project")
 				}
 				if !a.reserve(&messageInput{sessionID: event.SessionID}, false) {
 					return session.ErrBusy
 				}
 				id = event.SessionID
+				event.Independent = project.Independent
 			}
 			return emit(event)
 		})

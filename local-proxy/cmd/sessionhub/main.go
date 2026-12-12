@@ -36,7 +36,8 @@ const usage = `SessionHub local session proxy
   Use -codex EXE or -dsh EXE before positional arguments.
   Only DSH supports -request-id. Reuse it with the same message on retry.
   -lan adds a private IP on the same port. Use HTTP only on a trusted LAN.
-  New sessions use sessionhub/projects.json in your user config directory.
+  Independent sessions use ~/.sessionhub/<agent>/<date>-<random>.
+  Add projects beyond session history in sessionhub/projects.json in your user config directory.
   Override it with -projects FILE or one or more -project DIR flags.
   Relative paths in a file are resolved from its directory.
   -codex-socket uses an existing Codex Unix socket instead of starting -codex.
@@ -103,7 +104,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			projectFile = path
 			return nil
 		})
-		flags.Func("project", "allowed directory for new sessions (repeatable)", func(dir string) error {
+		flags.Func("project", "extra project directory for new sessions (repeatable)", func(dir string) error {
 			projectDirs = append(projectDirs, dir)
 			return nil
 		})
