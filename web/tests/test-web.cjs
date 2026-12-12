@@ -3242,6 +3242,46 @@ async function independentSources(page) {
   return data;
 }
 
+test("official assistant logos follow the selected source in light and dark mode", async t => {
+  const page = await open(t);
+  await independentSources(page);
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const logo = async (parent, agent) => {
+    const img = parent.locator("img");
+    assert.equal(await img.count(), 1);
+    const src = await img.evaluate(async element => {
+      await element.decode();
+      return element.currentSrc;
+    });
+    assert.equal(new URL(src).origin, new URL(page.url()).origin);
+    assert.match(new URL(src).pathname, new RegExp("/" + agent + "(-[\\w-]+)?\\.(png|svg)$"));
+    assert.equal(await img.getAttribute("alt"), "");
+    return src;
+  };
+  for (const [agent, name] of [["codex", "Codex"], ["dsh", "DSH"]]) {
+    if (agent === "dsh") {
+      await button(page, "切换深色模式").click();
+      await page.getByText("会话 2", { exact: true }).click();
+      await page.getByText("历史 global-2").waitFor();
+    }
+    const src = await logo(button(page, name), agent);
+    assert.equal(await logo(page.locator(".avatar").last(), agent), src);
+    assert.equal(await logo(page.locator(".toolbar"), agent), src);
+  }
+  await button(page, "新建会话").click();
+  const dialog = page.getByRole("dialog");
+  await logo(button(dialog, "工作站 · Codex"), "codex");
+  await logo(button(dialog, "实验机 · DSH"), "dsh");
+  await button(dialog, "实验机 · DSH").click();
+  await page.getByRole("heading", { name: "新建独立会话" }).waitFor();
+  await logo(page.locator(".welcome"), "dsh");
+  await logo(page.locator("#independent .row"), "dsh");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await logo(page.locator(".toolbar"), "dsh");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+});
+
 test("independent creation uses the chosen assistant, hides generated paths and keeps historical shortcuts", async t => {
   const page = await open(t);
   const data = await independentSources(page);

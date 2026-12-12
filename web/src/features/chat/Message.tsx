@@ -1,6 +1,7 @@
 import { memo } from "react"
-import { CodeXml, Terminal, UserRound } from "lucide-react"
+import { UserRound } from "lucide-react"
 import type { Session, Turn } from "@/api/types"
+import { AgentLogo } from "@/components/AgentLogo"
 import { agentName } from "@/features/sessions/catalog"
 import { missingOutcome } from "./timeline"
 import { CopyButton } from "./CopyButton"
@@ -32,7 +33,9 @@ export function Answer({
 }) {
   return (
     <div className={"message " + session.agent}>
-      <span className="avatar">{session.agent === "dsh" ? <CodeXml /> : <Terminal />}</span>
+      <span className="avatar">
+        <AgentLogo agent={session.agent} className="size-full" />
+      </span>
       <div className="answer">
         <div className="speaker">
           {agentName(session)}

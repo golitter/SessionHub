@@ -1,7 +1,8 @@
 import { useStore } from "zustand"
 import { useNavigate } from "react-router"
-import { ArrowRight, ArrowUp, Terminal } from "lucide-react"
+import { ArrowRight, ArrowUp } from "lucide-react"
 import type { RefObject } from "react"
+import { AgentLogo } from "@/components/AgentLogo"
 import { Button } from "@/components/ui/button"
 import { useListing, useView, useWorkspace } from "@/app/context"
 import { agentName, statusFor } from "@/features/sessions/catalog"
@@ -155,7 +156,7 @@ export function Composer({ input, submit }: Props) {
           }}
         />
         <div className="toolbar flex items-center gap-[6px]">
-          <Terminal />
+          {current && <AgentLogo agent={current.agent} />}
           <strong id="agent">{current && agentName(current)}</strong>
           {current?.proxyName && (
             <span id="proxyName" title={current.proxyName}>

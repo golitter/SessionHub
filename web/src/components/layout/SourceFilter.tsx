@@ -1,3 +1,4 @@
+import { AgentLogo } from "@/components/AgentLogo"
 import { Button } from "@/components/ui/button"
 import { agentName, sourceKey, type SourceStatus } from "@/features/sessions/catalog"
 
@@ -11,14 +12,15 @@ export function SourceFilter({ proxies, value, onChange }: Props) {
   return (
     <div className="sources" role="group" aria-label="筛选会话来源">
       <div className="agents">
-        {Object.entries({ "": "全部", codex: "Codex", dsh: "DSH" }).map(([agent, label]) => (
+        {(["", "codex", "dsh"] as const).map((agent) => (
           <Button
             key={agent}
             variant="ghost"
             aria-pressed={agent === value}
             onClick={() => onChange(agent)}
           >
-            {label}
+            {agent && <AgentLogo agent={agent} className="size-[18px]" />}
+            {agent ? agentName({ agent }) : "全部"}
           </Button>
         ))}
       </div>

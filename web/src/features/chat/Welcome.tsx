@@ -1,4 +1,5 @@
 import { Folder, MessageSquare } from "lucide-react"
+import { AgentLogo } from "@/components/AgentLogo"
 import { Button } from "@/components/ui/button"
 import { useListing, useView } from "@/app/context"
 import { folder, sourceName } from "@/features/sessions/catalog"
@@ -9,7 +10,13 @@ export function Welcome({ choose }: { choose: () => void }) {
   const missing = useView((s) => s.missing)
   return (
     <div className="welcome flex flex-col items-center text-center">
-      {(current ? current.independent : assistants) ? <MessageSquare /> : <Folder />}
+      {current?.independent ? (
+        <AgentLogo agent={current.agent} className="size-[44px]" />
+      ) : !current && assistants ? (
+        <MessageSquare />
+      ) : (
+        <Folder />
+      )}
       {current?.projectId ? (
         missing ? (
           <>

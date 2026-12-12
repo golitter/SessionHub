@@ -1,6 +1,7 @@
-import { CodeXml, Folder, ChevronRight, Terminal } from "lucide-react"
+import { Folder, ChevronRight } from "lucide-react"
 import { useListing } from "@/app/context"
 import type { Project } from "@/api/types"
+import { AgentLogo } from "@/components/AgentLogo"
 import { Dialog } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { agentName, assistantChoices, sourceKey, sourceName } from "@/features/sessions/catalog"
@@ -46,7 +47,7 @@ export function ProjectDialog({
                     disabled={!project}
                     onClick={() => project && choose(project)}
                   >
-                    {item.agent === "dsh" ? <CodeXml /> : <Terminal />}
+                    <AgentLogo agent={item.agent} className="size-[24px]" />
                     <span>{agentName(item)}</span>
                     {project ? (
                       <ChevronRight />

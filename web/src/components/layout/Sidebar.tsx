@@ -34,6 +34,7 @@ import {
   sourceKey,
   sourceName,
 } from "@/features/sessions/catalog"
+import { AgentLogo } from "@/components/AgentLogo"
 import { Button, IconButton } from "@/components/ui/button"
 import { SourceFilter } from "./SourceFilter"
 
@@ -169,7 +170,13 @@ export function Sidebar({
         aria-current={s.id === current?.id ? true : undefined}
         onClick={() => (s.projectId && project ? create(project) : select(s))}
       >
-        {s.projectId ? <SquarePen /> : <MessageSquare />}
+        {s.independent ? (
+          <AgentLogo agent={s.agent} className="size-[18px]" />
+        ) : s.projectId ? (
+          <SquarePen />
+        ) : (
+          <MessageSquare />
+        )}
         <span>
           {s.readOnly && "子会话 · "}
           {s.blank && (s.title === s.id || s.title === s.nativeId)
