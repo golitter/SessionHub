@@ -292,12 +292,7 @@ func TestNoSuccessWithoutMatchingWriteBack(t *testing.T) {
 	}{
 		{"wrong request", []rpcStep{idle, events(older)}, "user message"},
 		{"different text", []rpcStep{idle, events(strings.Replace(prompt, "继续", "不同", 1) + "," + reply)}, "requestId"},
-		{"failed turn", []rpcStep{idle, events(prompt + "," + strings.Replace(reply, "completed", "failed", 1))}, "failed"},
 		{"pending approval", []rpcStep{{"session/wait", "", `{"reason":"input-required","state":{"pendingInput":["approval"]}}`}, events(prompt)}, "approval"},
-		{"reply predates prompt", []rpcStep{idle, events(`{"event":{"seq":1,"type":"turn/start","data":{"turn":1}}},
-			{"event":{"seq":2,"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":"unrelated"}]}}}},
-			{"event":{"seq":3,"type":"user/message","data":{"source":{"kind":"user","rpcId":"retry-1"},"content":[{"type":"text","text":"继续"}]}}},
-			{"event":{"seq":4,"type":"turn/end","data":{"reason":{"kind":"completed"}}}}`)}, "assistant reply"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := adapterFor(t, append([]rpcStep{listed(dir), events(""), accepted}, tc.steps...)...)
@@ -305,6 +300,43 @@ func TestNoSuccessWithoutMatchingWriteBack(t *testing.T) {
 			err := a.SendSessionMessageWithID(context.Background(), "a", "继续", "retry-1", func(e session.Event) error { emitted = append(emitted, e.Type); return nil })
 			if err == nil || !strings.Contains(err.Error(), tc.want) || len(emitted) != 1 || emitted[0] != "turn.accepted" {
 				t.Fatalf("expected only acceptance, got %v %v", emitted, err)
+			}
+		})
+	}
+}
+
+func TestCompletedTurnWithoutReplyAfterPromptIdentifiesFinishedRequest(t *testing.T) {
+	records := `{"event":{"seq":1,"type":"turn/start","data":{"turn":1}}},
+		{"event":{"seq":2,"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":"unrelated"}]}}}},
+		{"event":{"seq":3,"type":"user/message","data":{"source":{"kind":"user","rpcId":"retry-1"},"content":[{"type":"text","text":"继续"}]}}},
+		{"event":{"seq":4,"type":"turn/end","data":{"reason":{"kind":"completed"}}}}`
+	a := adapterFor(t, listed(t.TempDir()), events(""), accepted, idle, events(records))
+	var stream []session.Event
+	err := a.SendSessionMessageWithID(context.Background(), "a", "继续", "retry-1", func(e session.Event) error {
+		stream = append(stream, e)
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "assistant reply") || len(stream) != 2 ||
+		stream[0].Type != "turn.accepted" || stream[1].Type != "turn.error" || !stream[1].Terminal ||
+		stream[1].RequestID != "retry-1" || stream[1].TurnID != "dsh-1" {
+		t.Fatalf("expected an identified missing reply, got %v %v", stream, err)
+	}
+}
+
+func TestFailedTurnWithoutErrorCodeIdentifiesTheFinishedRequest(t *testing.T) {
+	for _, status := range []string{"failed", "interrupted", "error"} {
+		t.Run(status, func(t *testing.T) {
+			records := prompt + "," + strings.Replace(reply, "completed", status, 1)
+			a := adapterFor(t, listed(t.TempDir()), events(""), accepted, idle, events(records))
+			var stream []session.Event
+			err := a.SendSessionMessageWithID(context.Background(), "a", "继续", "retry-1", func(e session.Event) error {
+				stream = append(stream, e)
+				return nil
+			})
+			if err == nil || !strings.Contains(err.Error(), status) || len(stream) != 2 ||
+				stream[0].Type != "turn.accepted" || stream[1].Type != "turn.error" || !stream[1].Terminal ||
+				stream[1].RequestID != "retry-1" || stream[1].TurnID != "dsh-5" || !strings.Contains(stream[1].Message, status) {
+				t.Fatalf("expected acceptance and one identified terminal failure, got %v %v", stream, err)
 			}
 		})
 	}

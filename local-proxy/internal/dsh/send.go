@@ -100,8 +100,9 @@ func (t turn) finished() bool {
 }
 
 func (t turn) emitResult(id, requestID string, emit func(session.Event) error) error {
-	if t.ErrorCode != "" {
-		failure := fmt.Errorf("DSH turn failed (%s): %s", t.ErrorCode, failureHint(t.ErrorCode))
+	// Preserve the recorded turn/end ID even for an empty result, so the
+	// client can distinguish a finished request from a transport failure.
+	fail := func(failure error) error {
 		if err := emit(session.Event{
 			Type: "turn.error", SessionID: id, TurnID: t.ID, RequestID: requestID,
 			Message: failure.Error(), ErrorCode: t.ErrorCode, Terminal: true,
@@ -110,8 +111,11 @@ func (t turn) emitResult(id, requestID string, emit func(session.Event) error) e
 		}
 		return failure
 	}
+	if t.ErrorCode != "" {
+		return fail(fmt.Errorf("DSH turn failed (%s): %s", t.ErrorCode, failureHint(t.ErrorCode)))
+	}
 	if t.Status != "completed" {
-		return fmt.Errorf("DSH turn ended with status %q", t.Status)
+		return fail(fmt.Errorf("DSH turn ended with status %q", t.Status))
 	}
 	replied := false
 	for _, it := range t.Items {
@@ -128,7 +132,7 @@ func (t turn) emitResult(id, requestID string, emit func(session.Event) error) e
 		}
 	}
 	if !replied {
-		return errors.New("DSH turn has no assistant reply")
+		return fail(errors.New("DSH turn has no assistant reply"))
 	}
 	data, err := json.Marshal(map[string]any{"threadId": id, "turn": map[string]string{"id": t.ID, "status": t.Status}})
 	if err != nil {
