@@ -5,6 +5,7 @@ import { emptyListing, mergeListing, restoreSession, type Listing } from "./cata
 import {
   emptyTimeline,
   historyPage,
+  keepCompleted,
   mergeRecent,
   submitted,
   type Timeline,
@@ -76,7 +77,8 @@ export class Repository {
       const page = await this.api.history(session.id, signal, cursor, sync || mode === "queue", sync)
       // A cached chat may still be waiting for native writeback when we
       // switch back to it. Reconcile it just like a manual refresh.
-      const awaitingWriteback = pending || previous.local.length > 0 || previous.replacingLatest
+      const awaitingWriteback =
+        pending || previous.local.length > 0 || previous.provisional?.length || previous.replacingLatest
       if (sync || mode === "queue" || (mode !== "older" && awaitingWriteback)) {
         const result = await mergeRecent(session, previous, page, (next) =>
           this.api.history(session.id, signal, next, false, true),
@@ -86,7 +88,10 @@ export class Repository {
         return result.timeline
       }
       received = page.turns
-      return historyPage(page, cursor ? previous : undefined)
+      return historyPage(
+        { ...page, turns: keepCompleted(session, previous, page.turns) },
+        cursor ? previous : undefined,
+      )
     })
     return { received, changed }
   }

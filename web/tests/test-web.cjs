@@ -2253,6 +2253,39 @@ test("DSH displays the working directory confirmed at acceptance without waiting
   assert.match(await page.getByRole("dialog").innerText(), /新目录[^]*中文项目/);
 });
 
+test("an incomplete native status cannot prevent syncing newer desktop turns", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", r => stream(r, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply("网页已收全") } }, completed,
+  ]));
+  await page.locator("#message").fill("网页提问");
+  await button(page, "发送消息").click();
+  await page.getByText("网页已收全", { exact: true }).waitFor();
+  let reads = 0;
+  await page.route("**/A/history*", r => {
+    reads++;
+    return r.fulfill({ json: { sessionId: "A", turns: [
+      { id: "t3", status: "completed", items: [user("新的追问"), reply("新桌面回复")] },
+      { id: "t2", status: "interrupted", completedAt: null, error: null, items: [user("网页提问")] },
+      { id: "t1", status: "completed", items: [user("问题 A")] },
+    ] } });
+  });
+  const polled = page.waitForResponse("**/A/history*");
+  await page.clock.fastForward(9000);
+  await polled;
+  await page.getByText("新桌面回复", { exact: true }).waitFor();
+  for (let i = 0; i < 3; i++) {
+    await page.clock.fastForward(9000);
+    await button(page, "刷新对话").click();
+    await page.waitForFunction(() => !document.querySelector("#reload").disabled);
+  }
+  assert.ok(reads >= 4);
+  await page.getByText("新桌面回复", { exact: true }).waitFor({ timeout: 1500 });
+  assert.equal(await page.getByText("网页已收全", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("网页提问", { exact: true }).count(), 1);
+});
+
 test("raw HTML and reference links preserve literal content and destination", async t => {
   const page = await open(t);
   const raw = "<div>价格和公式 $x$</div>\n\n<pre>\n  a\n  b\n</pre>\n\n[详情][doc]\n\n[doc]: https://example.invalid/doc";
@@ -2272,4 +2305,36 @@ test("raw HTML and reference links preserve literal content and destination", as
     source: text.includes("<div>价格和公式 $x$</div>"),
     destination: text.includes("https://example.invalid/doc"),
   }, { marker: false, source: true, destination: true });
+});
+
+test("a later native failure behind three newer desktop turns supersedes a provisional Codex answer", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", r => stream(r, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply("网页已完成") } }, completed,
+  ]));
+  await page.locator("#message").fill("原问题");
+  await button(page, "发送消息").click();
+  await page.getByText("网页已完成", { exact: true }).waitFor();
+  const desktop = n => ({ id: "t" + n, status: "completed", items: [reply("桌面 " + n)] });
+  const prior = { id: "t1", status: "completed", items: [user("问题 A")] };
+  const provisional = { id: "t2", status: "interrupted", completedAt: null, items: [user("原问题")] };
+  await page.route("**/A/history*", r => r.fulfill({ json: { sessionId: "A", turns: [
+    desktop(3), provisional, prior,
+  ] } }), { times: 1 });
+  await page.clock.fastForward(9000);
+  await page.getByText("桌面 3", { exact: true }).waitFor();
+  assert.equal(await page.getByText("网页已完成", { exact: true }).count(), 1);
+  await page.route("**/A/history*", r => {
+    const cursor = new URL(r.request().url()).searchParams.get("cursor");
+    const result = cursor
+      ? { turns: [{ ...provisional, status: "failed", error: { message: "原生确认失败" } }, prior] }
+      : { turns: [5, 4, 3].map(desktop), nextCursor: "gap" };
+    return r.fulfill({ json: { sessionId: "A", ...result } });
+  });
+  await page.clock.fastForward(9000);
+  await page.getByText("桌面 5", { exact: true }).waitFor();
+  await page.getByText(/原生确认失败/).waitFor({ timeout: 1500 });
+  assert.equal(await page.getByText("网页已完成", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("原问题", { exact: true }).count(), 1);
 });
