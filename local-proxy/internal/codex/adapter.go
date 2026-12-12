@@ -216,7 +216,7 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 	if connection.socket != nil {
 		// A shared turn/start may steer work started by another client.
 		// Recheck the fresh start/resume state immediately before writing.
-		if err := target.requireIdle(); err != nil {
+		if err := connection.requireIdle(ctx, target); err != nil {
 			return err
 		}
 	}

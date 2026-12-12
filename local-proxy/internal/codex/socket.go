@@ -131,16 +131,28 @@ func (c *client) checkBeforeResume(ctx context.Context, id string) error {
 	if result.Thread.Status.Type == "notLoaded" {
 		return nil
 	}
-	return result.Thread.requireIdle()
+	return c.requireIdle(ctx, result.Thread)
 }
 
-func (t thread) requireIdle() error {
+func (c *client) requireIdle(ctx context.Context, t thread) error {
 	switch t.Status.Type {
 	case "idle":
 		return nil
 	case "active":
 		return session.ErrActiveWriter
-	default:
-		return fmt.Errorf("%w: cannot confirm idle Codex thread", session.ErrBusy)
+	case "systemError":
+		// Codex can keep reporting systemError after a failed model request
+		// until the next turn starts. Confirm the failure before resuming
+		// and again before sending the user's new message.
+		var recent pageResult[turn]
+		if err := c.call(ctx, "thread/turns/list", map[string]any{
+			"threadId": t.ID, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded",
+		}, &recent, nil); err != nil {
+			return err
+		}
+		if len(recent.Data) == 1 && recent.Data[0].ID != "" && recent.Data[0].Status == "failed" {
+			return nil
+		}
 	}
+	return fmt.Errorf("%w: cannot confirm idle Codex thread", session.ErrBusy)
 }

@@ -144,7 +144,7 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 
 ## Codex 占用与排队
 
-Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../../README.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，`/messages` 返回带 `code=active_writer` 的 HTTP `409`。共享模式在恢复前和恢复后检查状态，若无法确认空闲则暂停直接发送。此时消息尚未提交。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
+Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../../README.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，`/messages` 返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。共享模式在恢复前和恢复后检查状态。读到 `systemError` 时，会在同一连接查询最新一轮的状态。只有该轮有 ID 且确认为 `failed`，才允许继续当前手动发送，不会重发上一轮。若无法确认空闲则暂停直接发送。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
 
 ```json
 {"code":"active_writer","error":"…","requestId":"confirmation-a"}

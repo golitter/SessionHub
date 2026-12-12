@@ -34,13 +34,28 @@ func TestSharedSocketNative(t *testing.T) {
 	defer cancel()
 	held, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
+	var failNext atomic.Bool
+	const modelName, effort = "gpt-5.3-codex", "low"
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/responses") {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.Copy(io.Discard, r.Body)
 		n := calls.Add(1)
+		if n >= 4 {
+			var body struct {
+				Model     string
+				Reasoning struct{ Effort string }
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != modelName || body.Reasoning.Effort != effort {
+				t.Errorf("model request %d: %q / %q, decode: %v", n, body.Model, body.Reasoning.Effort, err)
+			}
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		if failNext.Swap(false) {
+			http.Error(w, "simulated model failure", http.StatusBadRequest)
+			return
+		}
 		if n == 4 {
 			close(held)
 			select {
@@ -123,7 +138,10 @@ data: {"type":"response.completed","response":{"id":"resp_%[1]d","usage":{"input
 	if err := observer.call(ctx, "thread/resume", map[string]any{"threadId": first, "excludeTurns": true}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	params := map[string]any{"threadId": first, "input": []map[string]string{{"type": "text", "text": "hold"}}}
+	params := map[string]any{
+		"threadId": first, "input": []map[string]string{{"type": "text", "text": "hold"}},
+		"model": modelName, "effort": effort,
+	}
 	if err := observer.call(ctx, "turn/start", params, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +175,49 @@ data: {"type":"response.completed","response":{"id":"resp_%[1]d","usage":{"input
 		if !bytes.Contains(turns[i], []byte(`"text":"`+text+`"`)) {
 			t.Fatalf("missing %s in turn %d", text, i)
 		}
+	}
+	// Only the other client set these parameters. The list and the next
+	// ordinary proxy turn must match what the model actually received.
+	list, err = a.ListSessions(ctx, project, session.PageOptions{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed session.Session
+	for _, s := range list.Sessions {
+		if s.ID == first {
+			listed = s
+		}
+	}
+	if listed.Model != modelName || listed.ReasoningEffort != effort {
+		t.Fatalf("shared list lost model settings: %+v", listed)
+	}
+	var accepted session.Event
+	err = a.SendSessionMessage(ctx, first, "continue", func(e session.Event) error {
+		if e.Type == "turn.accepted" {
+			accepted = e
+		}
+		return nil
+	})
+	if err != nil || accepted.Model != modelName || accepted.ReasoningEffort != effort {
+		t.Fatalf("shared resume lost model settings: %+v, %v", accepted, err)
+	}
+
+	// A model error can leave the shared server reporting systemError
+	// until another client explicitly starts a new turn.
+	failNext.Store(true)
+	if err := a.SendSessionMessage(ctx, first, "will fail", discard); err == nil {
+		t.Fatal("model error reported as success")
+	}
+	turns = history(first)
+	if len(turns) != 6 || calls.Load() != 7 || !bytes.Contains(turns[0], []byte(`"status":"failed"`)) {
+		t.Fatalf("expected one failed turn, got %d turns and %d model calls", len(turns), calls.Load())
+	}
+	if err := a.SendSessionMessage(ctx, first, "manual follow-up", discard); err != nil {
+		t.Fatalf("cannot continue after a model failure: %v", err)
+	}
+	turns = history(first)
+	if len(turns) != 7 || calls.Load() != 8 || !bytes.Contains(turns[0], []byte(`"text":"manual follow-up"`)) {
+		t.Fatalf("expected exactly one new turn, got %d turns and %d model calls", len(turns), calls.Load())
 	}
 	after := history(other)
 	if len(before) != 1 || len(after) != 1 || !bytes.Equal(before[0], after[0]) {

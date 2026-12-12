@@ -174,6 +174,68 @@ func TestSharedSocketStopsBeforeSteeringAnotherTurn(t *testing.T) {
 	}
 }
 
+func TestSharedSocketSystemErrorRequiresLastFailedTurn(t *testing.T) {
+	const failed = `{"id":"prev","status":"failed"}`
+	for _, tc := range []struct {
+		name, last, resumed string
+		want                error
+	}{
+		{"failed", failed, "systemError", nil},
+		{"active after read", failed, "active", session.ErrActiveWriter},
+		{"unknown after read", failed, "future-status", session.ErrBusy},
+		{"new turn after read", `{"id":"other","status":"inProgress"}`, "systemError", session.ErrBusy},
+		{"ongoing", `{"id":"prev","status":"inProgress"}`, "", session.ErrBusy},
+		{"unknown", `{"id":"prev","status":"unknown"}`, "", session.ErrBusy},
+		{"unrelated error", `{"id":"prev","status":"completed"}`, "", session.ErrBusy},
+		{"missing turn", "", "", session.ErrBusy},
+		{"missing id", `{"status":"failed"}`, "", session.ErrBusy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resumed := false
+			a := socketAdapter(t, "", func(conn *websocket.Conn, req message) error {
+				reply := func(raw string) error { return conn.WriteJSON(message{ID: req.ID, Result: json.RawMessage(raw)}) }
+				switch req.Method {
+				case "thread/read":
+					return reply(`{"thread":{"id":"t","status":{"type":"systemError"}}}`)
+				case "thread/turns/list":
+					var params struct {
+						ThreadID, SortDirection, ItemsView string
+						Limit                              int
+					}
+					if json.Unmarshal(req.Params, &params) != nil || params.ThreadID != "t" ||
+						params.Limit != 1 || params.SortDirection != "desc" || params.ItemsView != "notLoaded" {
+						return fmt.Errorf("expected only the most recent turn status, got %s", req.Params)
+					}
+					if !resumed && tc.resumed != "" {
+						return reply(`{"data":[` + failed + `]}`)
+					}
+					return reply(`{"data":[` + tc.last + `]}`)
+				case "thread/resume":
+					if tc.resumed == "" {
+						return fmt.Errorf("unexpected resume with unconfirmed status")
+					}
+					resumed = true
+					return reply(fmt.Sprintf(`{"thread":{"id":"t","status":{"type":%q}}}`, tc.resumed))
+				case "turn/start":
+					if tc.want != nil {
+						return fmt.Errorf("unexpected turn start")
+					}
+					if err := reply(`{"turn":{"id":"new"}}`); err != nil {
+						return err
+					}
+					return conn.WriteMessage(websocket.TextMessage, []byte(`{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"new","status":"completed"}}}`))
+				default:
+					return fmt.Errorf("unexpected RPC %s", req.Method)
+				}
+			})
+			err := a.SendSessionMessage(context.Background(), "t", "next", func(session.Event) error { return nil })
+			if !errors.Is(err, tc.want) || (tc.want == session.ErrBusy && errors.Is(err, session.ErrActiveWriter)) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestSharedSocketOnlyHandlesItsOwnTurn(t *testing.T) {
 	cwd := t.TempDir()
 	for _, newThread := range []bool{true, false} {
