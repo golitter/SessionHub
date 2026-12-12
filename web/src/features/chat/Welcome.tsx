@@ -1,10 +1,10 @@
 import { Folder } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { useProjects, useView } from "@/app/context"
-import { agentName, folder } from "@/features/sessions/catalog"
+import { useListing, useView } from "@/app/context"
+import { folder, sourceName } from "@/features/sessions/catalog"
 
 export function Welcome({ choose }: { choose: () => void }) {
-  const projects = useProjects()
+  const { projects, proxies } = useListing()
   const current = useView((s) => s.current)
   const missing = useView((s) => s.missing)
   return (
@@ -20,7 +20,7 @@ export function Welcome({ choose }: { choose: () => void }) {
           <>
             <h2>在 {folder(current)} 开始新会话</h2>
             <p>{current.cwd}</p>
-            <p>发送第一条消息时，将创建独立的 {agentName(current)} 会话。</p>
+            <p>发送第一条消息时，将创建独立的 {sourceName(current)} 会话。</p>
           </>
         )
       ) : projects.length ? (
@@ -28,6 +28,11 @@ export function Welcome({ choose }: { choose: () => void }) {
           <h2>开始新会话</h2>
           <p>选择一个项目，发送你的第一条消息。</p>
           <Button onClick={choose}>选择项目</Button>
+        </>
+      ) : proxies ? (
+        <>
+          <h2>{proxies.length ? "暂无可用会话" : "尚未配置代理"}</h2>
+          <p>可在会话列表查看代理状态。代理上线后，项目和会话会自动更新。</p>
         </>
       ) : (
         <>

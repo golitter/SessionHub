@@ -1,12 +1,19 @@
 import { createStore } from "zustand/vanilla"
-import { failure } from "@/api/client"
+import { ApiError, failure } from "@/api/client"
 import type { Cursor, Project, RecordedModel, Session } from "@/api/types"
 import { createLogin, type LockReason } from "@/features/auth/login"
 import { enqueue, sendMessage, type LiveEvent } from "@/features/chat/delivery"
 import { Outbox } from "@/features/chat/outbox"
 import { running } from "@/features/chat/timeline"
 import { examples } from "@/features/projects/examples"
-import { projectDraft, rememberSession, type Listing } from "@/features/sessions/catalog"
+import {
+  offline,
+  projectDraft,
+  projectKey,
+  rememberSession,
+  statusFor,
+  type Listing,
+} from "@/features/sessions/catalog"
 import { Repository } from "@/features/sessions/repository"
 import { foregroundSync } from "@/features/sessions/sync"
 import { readDeadline, withReadBudget } from "@/lib/deadlines"
@@ -64,6 +71,9 @@ export class Workspace {
   private sendTask?: AbortController
   private queueTimer?: ReturnType<typeof setTimeout>
   private lastListRead = 0
+  // Only a healthy first-page refresh can finish a missing session lookup.
+  // Other sources' cursors can report the proxy online before including it.
+  private pendingRestore?: Session
 
   private readonly sync = foregroundSync({
     enabled: () =>
@@ -71,7 +81,9 @@ export class Workspace {
       !this.readTask &&
       !this.listTask &&
       !this.sendTask &&
-      !(this.view.current && this.outbox.pending(this.view.current.id)),
+      // A missing source cannot be polled for a queue receipt. Keep
+      // refreshing its availability after a login interruption instead.
+      (this.view.missing || !this.view.current || !this.outbox.pending(this.view.current.id)),
     interval: () => {
       const { current } = this.view
       if (!current || current.projectId) return 24000
@@ -86,6 +98,7 @@ export class Workspace {
     this.repo.api.onExpired = this.login.expire
     if (preview) {
       this.repo.api.cache.setQueryData<Listing>(this.repo.api.sessionsKey, {
+        projects: [],
         sessions: examples,
         confirmed: examples.length,
       })
@@ -120,6 +133,7 @@ export class Workspace {
     this.readTask?.abort()
     this.sendTask?.abort()
     this.listTask = this.readTask = this.sendTask = undefined
+    this.pendingRestore = undefined
     this.outbox.lock(clear)
     this.repo.api.cache.clear()
     this.set({ ...initial, current: clear ? undefined : this.view.current }, true)
@@ -139,17 +153,27 @@ export class Workspace {
       status: "已连接",
       listError: restoreFailed ? "暂时无法定位上次会话，请稍后刷新页面或从列表选择。" : "",
     })
-    const { sessions, nextCursor } = this.repo.listing
+    const { sessions, nextCursor, proxies } = this.repo.listing
     if (preferred?.projectId) {
-      const project = this.repo.projects.find(
-        (p) => p.id === preferred.projectId && p.cwd === preferred.cwd,
-      )
+      const project = this.configuredProject(preferred)
       this.select(project ? projectDraft(project) : preferred, !project)
       return
     }
     const previous = sessions.find((s) => s.id === preferred?.id)
-    if (preferred && !previous) this.select(preferred, !nextCursor)
-    else this.select(previous || selected || this.firstSession(sessions), false, !restoreFailed)
+    if (preferred && !previous) {
+      this.select(preferred, !nextCursor || offline(preferred, proxies))
+      return
+    }
+    // A fallback while the remembered source is unavailable is temporary.
+    // Only an explicit selection should replace that location.
+    const fallback = !previous && !selected && proxies?.some((p) => !p.online || p.error)
+    this.select(previous || selected || this.firstSession(sessions), false, !restoreFailed && !fallback)
+  }
+
+  private configuredProject(draft: Session) {
+    return this.repo.listing.projects.find(
+      (p) => p.id === draft.projectId && projectKey(p) === projectKey(draft),
+    )
   }
 
   private firstSession(sessions: Session[]) {
@@ -161,12 +185,14 @@ export class Workspace {
   }
 
   create(project: Project) {
-    if (this.view.connected && !this.sendTask && this.repo.projects.includes(project))
+    if (this.view.connected && !this.sendTask && this.repo.listing.projects.includes(project))
       this.select(projectDraft(project))
   }
 
   select(current?: Session, missing = false, remember = true) {
     if (this.sendTask) return
+    if (current && offline(current, this.repo.listing.proxies)) missing = true
+    this.pendingRestore = missing && current?.proxyId && !current.projectId ? current : undefined
     clearTimeout(this.queueTimer)
     this.sync.stop()
     this.readTask?.abort()
@@ -180,24 +206,46 @@ export class Workspace {
       notice: "",
       status: this.view.connected ? "已连接" : "未连接",
     })
-    if (this.view.connected && current && !current.projectId) void this.loadHistory("initial")
+    if (this.view.connected && current && !current.projectId && !(missing && current.proxyId))
+      void this.loadHistory("initial")
     else this.sync.schedule()
   }
 
   private async updateList(signal: AbortSignal, cursor?: Cursor, passive = false) {
-    const { sessions, confirmed, nextCursor } = await this.repo.list(signal, cursor, passive)
+    const { sessions, confirmed, nextCursor, proxies } = await this.repo.list(
+      signal,
+      cursor,
+      passive,
+      this.pendingRestore,
+    )
     signal.throwIfAborted()
     if (!cursor) this.lastListRead = Date.now()
     const { current } = this.view
-    // An empty projects + sessions response during login cannot identify the
-    // assistant. Resolve it when the first row arrives, even for a reused ID.
-    if (sessions.length && current?.agent !== sessions[0].agent) {
+    // Only a direct connection has a single assistant. The first row on a
+    // unified backend can change sources on any refresh.
+    if (sessions.length && (!current || (!proxies && current.agent !== sessions[0].agent))) {
       if (current) this.outbox.lock(true)
-      return this.select(this.firstSession(sessions))
+      return this.select(this.firstSession(sessions), false, !proxies?.some((p) => !p.online || p.error))
     }
-    if (!current || current.projectId) return
+    if (!current) return
+    if (current.projectId) {
+      if (proxies) {
+        const project = this.configuredProject(current)
+        this.set({
+          current: project ? projectDraft(project) : current,
+          missing: !project || offline(current, proxies),
+          notice: this.view.missing && project ? "" : this.view.notice,
+        })
+      }
+      return
+    }
     const listed = sessions.slice(0, confirmed).find((s) => s.id === current.id)
-    if (listed) {
+    const unavailable = offline(current, proxies) || statusFor(current, proxies)?.error
+    const recovered = current.proxyId && (this.view.missing || this.pendingRestore?.id === current.id)
+    if (unavailable || (current.proxyId && !listed && !nextCursor && !recovered))
+      this.pendingRestore = current
+    else if (!cursor || listed) this.pendingRestore = undefined
+    if (listed && !unavailable) {
       // A cached DSH row can omit the model or still describe a prior turn.
       const keepModel =
         current.agent === "dsh" &&
@@ -209,9 +257,12 @@ export class Workspace {
         current: keepModel ? withModel(listed, current) : listed,
         missing: false,
       })
-      if (current.requiresMigration && !listed.requiresMigration && this.view.history !== "ready")
+      if (
+        recovered ||
+        (current.requiresMigration && !listed.requiresMigration && this.view.history !== "ready")
+      )
         this.select(this.view.current, false, false)
-    } else if (!nextCursor) {
+    } else if (!nextCursor || unavailable) {
       this.set({ missing: true })
       const draft = this.outbox.draft(current.id)
       if (draft?.offer) this.outbox.edit(current.id, draft.text)
@@ -246,7 +297,10 @@ export class Workspace {
     let listFailure: unknown
     const refresh = async () => {
       try {
-        await withReadBudget(signal, 8000, (child) => this.updateList(child, undefined, true))
+        // Allow time for partial results and a possible follow-up page when
+        // restoring a conversation on a reconnected source.
+        const budget = this.repo.listing.proxies ? 12000 : 8000
+        await withReadBudget(signal, budget, (child) => this.updateList(child, undefined, true))
       } catch (error) {
         signal.throwIfAborted()
         listFailure = error
@@ -331,6 +385,8 @@ export class Workspace {
       return true
     } catch (error) {
       if (this.readTask !== task || background || task.signal.reason?.name === "AbortError") return
+      if (current.proxyId && error instanceof ApiError && error.proxyOffline)
+        this.pendingRestore = current
       this.set({ history: initial ? "failed" : history, notice: failure(task.signal.reason || error) })
     } finally {
       clearTimeout(timer)

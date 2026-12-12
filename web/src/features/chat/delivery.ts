@@ -44,6 +44,8 @@ export async function sendMessage(
           if (
             !session.projectId ||
             !event.sessionId ||
+            event.proxyId !== session.proxyId ||
+            (session.proxyId && !event.nativeId) ||
             event.cwd !== session.cwd ||
             repo.listing.sessions.some((s) => s.id === event.sessionId)
           )
@@ -51,6 +53,9 @@ export async function sendMessage(
           outbox.set(session.id)
           session = {
             id: event.sessionId,
+            proxyId: event.proxyId,
+            proxyName: event.proxyName || session.proxyName,
+            nativeId: event.nativeId,
             title: text.trim().split("\n")[0].slice(0, 80),
             agent: session.agent,
             cwd: event.cwd,
@@ -111,7 +116,7 @@ export async function sendMessage(
           ? ""
           : "另一标签页已提交新请求，本次排队确认已失效。请先核对原会话。"
       }
-      if (error.status && (error.status < 500 || error.status === 501)) return failure(error)
+      if (error.rejected) return failure(error)
     }
     // A gateway error can follow a successful turn/start with a lost reply.
     // Before turn.accepted we have no native ID to reconcile automatically.
@@ -135,11 +140,11 @@ export async function enqueue({ session, text, outbox, repo, signal }: Delivery,
     outbox.track(id, pending)
   } catch (error) {
     if (signal.aborted && signal.reason?.name !== "TimeoutError") return ""
-    if (error instanceof ApiError) {
-      if (error.status && (error.status < 500 || error.status === 501)) outbox.set(id, { text })
+    if (error instanceof ApiError && error.rejected) {
+      outbox.set(id, { text })
       if (error.status === 409) return "排队确认已失效或已使用，请先在原会话核对。"
       if (error.status === 501) return "此版本的 Codex 不支持排队，请在原客户端继续。"
-      if (error.status && error.status < 500) return failure(error)
+      return failure(error)
     }
     outbox.track(id, { ...pending, uncertain: true })
   }

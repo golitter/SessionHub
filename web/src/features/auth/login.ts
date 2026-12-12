@@ -4,6 +4,7 @@ import { forgetSessions } from "@/features/sessions/catalog"
 
 type Mode = "login" | "restore" | "load" | "logout"
 interface LoginState {
+  unified?: boolean
   status?: string
   error?: string
   retry?: Exclude<Mode, "login">
@@ -19,7 +20,8 @@ interface Options {
 
 export function createLogin({ enter, lock }: Options) {
   const store = createStore<LoginState>(() => ({ status: "正在检查登录状态…" }))
-  const show = (next: LoginState = {}) => store.setState(next, true)
+  let unified = false
+  const show = (next: LoginState = {}) => store.setState({ ...next, unified }, true)
   let active: AbortController | undefined
   let tabs: BroadcastChannel | undefined
 
@@ -31,7 +33,8 @@ export function createLogin({ enter, lock }: Options) {
 
   async function connect(mode: Mode, key?: string) {
     if (active) return
-    if (mode === "login" && !key) return show({ error: "请输入访问令牌或邮件登录码" })
+    if (mode === "login" && !key)
+      return show({ error: unified ? "请输入统一后端的访问令牌" : "请输入访问令牌或邮件登录码" })
     if (mode === "logout") {
       forgetSessions()
       lock("logout")
@@ -50,6 +53,7 @@ export function createLogin({ enter, lock }: Options) {
           key,
         )
         task.signal.throwIfAborted()
+        unified = response.headers.get("X-SessionHub-Mode") === "unified"
         if (mode === "logout") {
           if (!response.ok) throw new Error("未能确认退出，请重试。")
           tabs?.postMessage("logout")
@@ -58,9 +62,11 @@ export function createLogin({ enter, lock }: Options) {
         if (response.status === 204) return show()
         if (response.status === 401)
           return show({
-            error: key?.startsWith("SHM-")
-              ? "邮件登录码无效、已使用或已过期，请使用本次启动的终端令牌"
-              : "访问令牌无效，请核对启动代理的终端",
+            error: unified
+              ? "访问令牌无效，请核对统一后端的网页令牌"
+              : key?.startsWith("SHM-")
+                ? "邮件登录码无效、已使用或已过期，请使用本次启动的终端令牌"
+                : "访问令牌无效，请核对启动代理的终端",
           })
         if (!response.ok) throw new Error("无法确认登录，请检查代理状态。")
       }

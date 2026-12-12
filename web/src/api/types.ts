@@ -1,7 +1,22 @@
 export type Agent = "codex" | "dsh"
 export type Cursor = string | null | undefined
 
-export interface Project {
+export interface ProxyStatus {
+  proxyId: string
+  name: string
+  agent: Agent
+  online: boolean
+  error?: string
+}
+
+// Only the unified backend adds source metadata. Route IDs stay opaque.
+export interface Source {
+  proxyId?: string
+  proxyName?: string
+  nativeId?: string
+}
+
+export interface Project extends Source {
   id: string
   agent: Agent
   cwd: string
@@ -18,7 +33,7 @@ export interface RecordedModel extends Model {
   modelSeq?: number
 }
 
-export interface Session extends RecordedModel {
+export interface Session extends Source, RecordedModel {
   id: string
   agent: Agent
   readOnly?: boolean
@@ -35,6 +50,12 @@ export interface Session extends RecordedModel {
 export interface SessionPage {
   sessions: Session[]
   nextCursor?: Cursor
+  proxies?: ProxyStatus[]
+}
+
+export interface ProjectPage {
+  projects: Project[]
+  proxies?: ProxyStatus[]
 }
 
 export interface MessageItem {
@@ -65,7 +86,7 @@ export interface SendInput {
   requestId?: string
 }
 
-export interface ReplyEvent extends Model {
+export interface ReplyEvent extends Model, Source {
   type?: string
   sessionId?: string
   cwd?: string

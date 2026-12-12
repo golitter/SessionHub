@@ -3188,3 +3188,368 @@ test("a later native failure behind three newer desktop turns supersedes a provi
   assert.equal(await page.getByText("网页已完成", { exact: true }).count(), 0);
   assert.equal(await page.getByText("原问题", { exact: true }).count(), 1);
 });
+
+// All three machines have the same native project, session and turn IDs.
+// The browser receives opaque route IDs only from the unified backend.
+async function unified(page) {
+  const proxies = [
+    { proxyId: "a", name: "工作站", agent: "codex", online: true },
+    { proxyId: "b", name: "笔记本", agent: "codex", online: true },
+    { proxyId: "c", name: "实验机", agent: "dsh", online: true },
+  ];
+  const source = ({ proxyId, name, agent }) => ({ proxyId, proxyName: name, agent });
+  const data = {
+    proxies,
+    projects: proxies.map((p, i) => ({
+      ...source(p), id: "project-" + i, nativeId: "root", name: "中文项目", cwd: "/tmp/中文项目",
+    })),
+    sessions: proxies.map((p, i) => ({
+      ...topic("global-" + i, p.agent), ...source(p), nativeId: "native-777", title: "会话 " + i,
+    })),
+    more: [],
+  };
+  await page.route("**/api/v1/projects", r => r.fulfill({ json: { projects: data.projects, proxies: data.proxies } }));
+  await page.route("**/api/v1/sessions*", r => {
+    const more = new URL(r.request().url()).searchParams.has("cursor");
+    return r.fulfill({ json: { proxies: data.proxies, sessions: more ? data.more : data.sessions,
+      nextCursor: !more && data.more.length ? "next" : null } });
+  });
+  await page.route("**/api/v1/sessions/*/history*", r => {
+    const sessionId = new URL(r.request().url()).pathname.split("/")[4];
+    return r.fulfill({ json: { sessionId, turns: [
+      { id: "same-turn", status: "completed", items: [reply("历史 " + sessionId)] },
+    ] } });
+  });
+  return data;
+}
+
+test("unified sidebar separates identical folders, filters sources and searches native IDs", async t => {
+  const page = await open(t);
+  await unified(page);
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const folders = page.locator("#projects section");
+  assert.equal(await folders.count(), 3);
+  for (const [i, name] of ["工作站", "笔记本", "实验机"].entries()) {
+    assert.match(await folders.nth(i).innerText(), new RegExp(name));
+    assert.deepEqual(await folders.nth(i).locator(".row span").allTextContents(), ["会话 " + i]);
+  }
+  await folders.first().locator(".project").click();
+  assert.equal(await page.locator(".row").count(), 2);
+  await page.getByRole("searchbox").fill("NATIVE-777");
+  assert.equal(await page.locator(".row").count(), 3);
+  await button(page, "Codex").click();
+  assert.equal(await page.locator(".row").count(), 2);
+  await page.getByRole("button", { name: /笔记本.*在线/ }).click();
+  assert.deepEqual(await page.locator(".row span").allTextContents(), ["会话 1"]);
+  await button(page, "DSH").click();
+  await page.locator(".row").click();
+  await page.getByText("历史 global-2").waitFor();
+  for (const selector of ["header", "#composer"]) {
+    const label = await page.locator(selector).innerText();
+    assert.match(label, /实验机/);
+    assert.match(label, /DSH/);
+  }
+  assert.match(await page.title(), /实验机/);
+  await button(page, "会话详情").click();
+  const details = await page.getByRole("dialog").innerText();
+  assert.match(details, /native-777/);
+  assert.match(details, /实验机/);
+  assert.match(details, /DSH/);
+});
+
+test("unified refresh, reauthentication and paging preserve the selected source and isolate queues", async t => {
+  const page = await open(t);
+  const data = await unified(page);
+  await page.route("**/global-0/messages", activeWriter);
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const input = page.locator("#message");
+  await input.fill("工作站队列");
+  await input.press("Enter");
+  await button(page, "加入队列").waitFor();
+  await page.getByText("会话 1", { exact: true }).click();
+  await page.getByText("历史 global-1").waitFor();
+  assert.equal(await input.inputValue(), "");
+  assert.ok(await button(page, "加入队列").isHidden());
+  await input.fill("笔记本草稿");
+  data.sessions.reverse();
+  await button(page, "刷新会话列表").click();
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  assert.equal(await input.inputValue(), "笔记本草稿");
+  await page.getByText("会话 0", { exact: true }).click();
+  await page.getByText("历史 global-0").waitFor();
+  await page.route("**/global-0/queue", r => r.fulfill({
+    status: 202, json: { sessionId: "global-0", requestId: "draft-a", queueId: "q" },
+  }));
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  await page.getByText("会话 2", { exact: true }).click();
+  await page.getByText("历史 global-2").waitFor();
+  assert.ok(await page.locator("#queuePanel").isHidden());
+  await input.fill("实验机草稿");
+  data.more = [data.sessions.shift()];
+  await page.route("**/api/v1/sessions", r => r.fulfill({ status: 401, json: {} }), { times: 1 });
+  await button(page, "刷新会话列表").click();
+  await login(page);
+  await page.getByText("历史 global-2").waitFor();
+  assert.equal(await input.inputValue(), "实验机草稿");
+  await page.reload();
+  await page.getByText("历史 global-2").waitFor();
+  assert.equal(await input.inputValue(), "");
+  assert.deepEqual(await page.evaluate(() => Object.values(localStorage)), ["global-2"]);
+  await button(page, "断开连接").click();
+  await button(page, "连接本机").waitFor();
+  assert.deepEqual(await page.evaluate(() => Object.values(localStorage)), []);
+});
+
+test("unified phone creates on the chosen source and keeps its native ID from session.created", async t => {
+  const page = await open(t, 320);
+  const data = await unified(page);
+  Object.assign(data.sessions[0], { model: "native-model-" + "x".repeat(90), reasoningEffort: "medium" });
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  assert.ok(await page.locator("#proxyName").evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.ok(await page.locator("#model").evaluate(el => el.clientWidth > 40));
+  await button(page, "新建会话").click();
+  const choices = page.locator("#choices button");
+  assert.match(await choices.first().innerText(), /工作站/);
+  await choices.first().click();
+  const input = page.locator("#message");
+  await input.fill("第一份草稿");
+  await button(page, "打开会话列表").click();
+  await page.locator("#projects section").filter({ hasText: "笔记本" }).locator("button.icon").click();
+  assert.equal(await input.inputValue(), "");
+  assert.match(await page.locator("#composer").innerText(), /笔记本/);
+  await page.route("**/api/v1/projects/project-1/sessions", r => stream(r, [
+    { type: "session.created", sessionId: "fresh", cwd: "/tmp/中文项目", proxyId: "b", proxyName: "笔记本", nativeId: "native-new" },
+    { type: "turn.accepted", sessionId: "fresh" },
+    { method: "item/completed", params: { threadId: "fresh", item: reply("来自笔记本") } },
+    { method: "turn/completed", params: { threadId: "fresh", turn: { status: "completed" } } },
+  ]));
+  await input.fill("新对话");
+  await button(page, "发送消息").click();
+  await page.getByText("来自笔记本").waitFor();
+  assert.match(await page.locator("header").innerText(), /笔记本/);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 320);
+  await button(page, "会话详情").click();
+  await page.getByRole("dialog").getByText("native-new").waitFor();
+  await button(page, "关闭").click();
+  await button(page, "打开会话列表").click();
+  await page.locator("#projects section").filter({ hasText: "工作站" }).getByText("草稿").click();
+  assert.equal(await input.inputValue(), "第一份草稿");
+});
+
+test("unified sync recovers a single offline proxy's project and conversation without switching", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  const data = await unified(page);
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const input = page.locator("#message");
+  await input.fill("留给工作站");
+  const proxy = data.proxies[0];
+  const project = data.projects.shift();
+  const session = data.sessions.shift();
+  proxy.online = false;
+  proxy.error = "设备未连接";
+  await button(page, "刷新会话列表").click();
+  await page.locator("#unavailable").waitFor();
+  assert.match(await page.locator("aside").innerText(), /设备未连接/);
+  assert.equal(await page.locator("#projects section").count(), 2);
+  assert.ok(await button(page, "发送消息").isDisabled());
+  proxy.online = true;
+  delete proxy.error;
+  data.projects.unshift(project);
+  data.more = [session];
+  await page.clock.fastForward(26000);
+  await page.locator("#projects section button.icon").nth(2).waitFor();
+  await page.locator("#unavailable").waitFor({ state: "hidden", timeout: 2500 });
+  await page.getByText("历史 global-0").waitFor();
+  assert.equal(await page.locator("#projects section button.icon").count(), 3);
+  assert.equal(await input.inputValue(), "留给工作站");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  assert.match(await page.locator("#log").innerText(), /历史 global-0/);
+});
+
+test("unified assistants sharing a proxy ID keep independent status and project availability", async t => {
+  const page = await open(t);
+  const data = await unified(page);
+  Object.assign(data.proxies[2], { proxyId: "a", name: "工作站" });
+  Object.assign(data.projects[2], { proxyId: "a", proxyName: "工作站" });
+  Object.assign(data.sessions[2], { proxyId: "a", proxyName: "工作站" });
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  await page.locator("#message").fill("只发往 Codex");
+  Object.assign(data.proxies[2], { online: false, error: "DSH 未连接" });
+  data.projects.pop();
+  data.sessions.pop();
+  await button(page, "刷新会话列表").click();
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  assert.match(await page.locator("aside").innerText(), /DSH 未连接/);
+  await page.getByRole("button", { name: /工作站.*DSH.*离线/ }).click();
+  assert.equal(await page.locator("#projects section").count(), 0);
+  await page.getByRole("button", { name: /工作站.*Codex.*在线/ }).click();
+  assert.deepEqual(await page.locator(".row span").allTextContents(), ["会话 0"]);
+  assert.equal(await page.locator("#projects section button.icon").count(), 1);
+  assert.ok(await button(page, "发送消息").isEnabled());
+  await button(page, "会话详情").click();
+  assert.match(await page.getByRole("dialog").innerText(), /工作站[^]*Codex/);
+});
+
+test("unified proxy_offline rejects a first send without implying that a session was created", async t => {
+  const page = await open(t);
+  const data = await unified(page);
+  await page.route("**/api/v1/projects/project-1/sessions", r => r.fulfill({
+    status: 503, json: { code: "proxy_offline", error: "offline" },
+  }));
+  await login(page);
+  await button(page, "新建会话").click();
+  await page.locator("#choices button").nth(1).click();
+  await page.locator("#message").fill("保持这份草稿");
+  await button(page, "发送消息").click();
+  await page.locator("#notice").waitFor();
+  assert.match(await page.locator("#notice").innerText(), /离线/);
+  assert.ok(await button(page, "允许重新创建").isHidden());
+  const project = data.projects.splice(1, 1)[0];
+  data.proxies[1].online = false;
+  await button(page, "刷新会话列表").click();
+  await page.locator("#unavailable").waitFor();
+  assert.ok(await button(page, "发送消息").isDisabled());
+  data.proxies[1].online = true;
+  data.projects.push(project);
+  await button(page, "刷新会话列表").click();
+  await page.locator("#unavailable").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#message").inputValue(), "保持这份草稿");
+  assert.ok(await button(page, "发送消息").isEnabled());
+});
+
+test("unified empty registry discovers new projects and tolerates a slow source's partial result", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  const data = await unified(page);
+  const { proxies, projects } = data;
+  data.sessions = [];
+  data.projects = [];
+  data.proxies = [];
+  await login(page);
+  await page.locator("main").getByText("尚未配置代理").waitFor();
+  data.proxies = proxies;
+  data.projects = projects;
+  data.proxies[2].error = "代理读取超时";
+  const delayed = Promise.withResolvers();
+  await page.route("**/api/v1/sessions", r => delayed.resolve(r), { times: 1 });
+  await page.clock.fastForward(26000);
+  const route = await delayed.promise;
+  await page.clock.fastForward(8200);
+  await route.fulfill({ json: { proxies, sessions: [], nextCursor: null } });
+  await page.locator("aside").getByText("代理读取超时").waitFor({ timeout: 2500 });
+  assert.equal(await page.locator("#projects section").count(), 3);
+  await button(page, "选择项目").click();
+  assert.match(await page.getByRole("dialog").innerText(), /工作站/);
+});
+
+for (const failure of ["offline", "unavailable"]) {
+  test("unified deep recovery survives a different source's cursor after " + failure, async t => {
+    const page = await open(t);
+    const data = await unified(page);
+    const first = data.sessions.shift();
+    const other = data.sessions.pop();
+    data.more = [first];
+    await login(page);
+    await button(page, "加载更多会话").click();
+    await page.getByText("会话 0", { exact: true }).click();
+    await page.getByText("历史 global-0").waitFor();
+    const input = page.locator("#message");
+    await input.fill("保留深页草稿");
+    data.more = [other];
+    if (failure === "offline") data.proxies[0].online = false;
+    else data.proxies[0].error = "会话读取失败";
+    await button(page, "刷新会话列表").click();
+    await page.locator("#unavailable").waitFor({ timeout: 2500 });
+    if (failure === "unavailable") assert.match(await page.locator("#unavailable").innerText(), /读取失败/);
+    const source = data.proxies[0];
+    source.online = true;
+    delete source.error;
+    await button(page, "加载更多会话").click();
+    await page.getByText("会话 2", { exact: true }).waitFor();
+    data.more = [first];
+    await button(page, "刷新会话列表").click();
+    await page.locator("#unavailable").waitFor({ state: "hidden", timeout: 2500 });
+    await page.getByText("历史 global-0").waitFor();
+    assert.equal(await input.inputValue(), "保留深页草稿");
+    assert.ok(await button(page, "发送消息").isEnabled());
+  });
+}
+
+test("unified short outage recovers a rejected history read and keeps rejected writes retryable", async t => {
+  const page = await open(t);
+  await unified(page);
+  const offline = r => r.fulfill({ status: 503, json: { code: "proxy_offline", error: "offline" } });
+  await page.route("**/global-0/history*", offline, { times: 1 });
+  await login(page);
+  await page.locator("#notice").getByText(/离线/).waitFor();
+  await button(page, "刷新会话列表").click();
+  await page.getByText("历史 global-0").waitFor({ timeout: 2500 });
+  const input = page.locator("#message");
+  await input.fill("继续");
+  await page.route("**/global-0/messages", offline, { times: 1 });
+  await button(page, "发送消息").click();
+  await page.locator("#notice").getByText(/离线/).waitFor();
+  assert.ok(await button(page, "允许重新发送").isHidden());
+  assert.equal(await input.inputValue(), "继续");
+  await page.route("**/global-0/messages", activeWriter);
+  await page.route("**/global-0/queue", offline);
+  await button(page, "发送消息").click();
+  await button(page, "加入队列").click();
+  await page.locator("#notice").getByText(/离线/).waitFor();
+  assert.ok(await page.locator("#queuePanel").isHidden());
+  assert.equal(await input.inputValue(), "继续");
+  assert.ok(await button(page, "发送消息").isEnabled());
+});
+
+test("unified fallback while a source is offline keeps the last explicit selection", async t => {
+  const page = await open(t);
+  const data = await unified(page);
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const selected = data.sessions.shift();
+  data.proxies[0].online = false;
+  await page.reload();
+  await page.getByText("历史 global-1").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("sessionhub.last.unified")), selected.id);
+  data.proxies[0].online = true;
+  data.sessions.push(selected);
+  await page.reload();
+  await page.getByText("历史 global-0").waitFor();
+});
+
+test("unified queue during reauthentication keeps monitoring the missing source", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  const data = await unified(page);
+  await page.route("**/global-0/messages", activeWriter);
+  await page.route("**/global-0/queue", r => r.fulfill({
+    status: 202, json: { sessionId: "global-0", requestId: "draft-a", queueId: "queued" },
+  }));
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const input = page.locator("#message");
+  await input.fill("已排队");
+  await input.press("Enter");
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  await input.fill("未提交");
+  await page.route("**/global-0/history*", r => r.fulfill({ status: 401, json: {} }), { times: 1 });
+  await page.clock.fastForward(3100);
+  await page.getByRole("alert").filter({ hasText: "登录已失效" }).waitFor();
+  data.proxies[0].online = false;
+  const selected = data.sessions.shift();
+  await login(page);
+  await page.locator("#unavailable").waitFor();
+  data.proxies[0].online = true;
+  data.sessions.unshift(selected);
+  await page.clock.fastForward(25000);
+  await page.getByText("历史 global-0").waitFor({ timeout: 3000 });
+  assert.equal(await input.inputValue(), "未提交");
+});

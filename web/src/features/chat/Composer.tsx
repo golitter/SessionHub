@@ -3,8 +3,8 @@ import { useNavigate } from "react-router"
 import { ArrowRight, ArrowUp, Terminal } from "lucide-react"
 import type { RefObject } from "react"
 import { Button } from "@/components/ui/button"
-import { useView, useWorkspace } from "@/app/context"
-import { agentName } from "@/features/sessions/catalog"
+import { useListing, useView, useWorkspace } from "@/app/context"
+import { agentName, statusFor } from "@/features/sessions/catalog"
 import type { Pending } from "./outbox"
 
 function queueText(pending: Pending | undefined, submitting: boolean) {
@@ -25,8 +25,11 @@ interface Props {
 
 export function Composer({ input, submit }: Props) {
   const workspace = useWorkspace()
+  const { proxies } = useListing()
   const navigate = useNavigate()
   const { current, connected, notice, missing, sending, reading, history } = useView((s) => s)
+  const source = current && statusFor(current, proxies)
+  const listFailure = current?.projectId ? source?.projectError : source?.error
   const draft = useStore(workspace.outbox.store, (state) => current && state.drafts.get(current.id))
   const pending = useStore(workspace.outbox.store, (state) => current && state.queued.get(current.id))
   const offer = !missing && draft?.offer
@@ -77,9 +80,13 @@ export function Composer({ input, submit }: Props) {
       )}
       {missing && (
         <div id="unavailable" role="alert">
-          {current?.projectId
-            ? "项目已不在配置列表中，已暂停发送。请复制保存草稿后再切换项目。"
-            : "当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。"}
+          {current?.proxyId && !source?.online
+            ? "当前代理已离线，已暂停发送。草稿仍在，重新连接后可继续。"
+            : listFailure
+              ? "列表读取失败，已暂停发送。草稿仍在，请稍后刷新列表。"
+              : current?.projectId
+                ? "项目已不在配置列表中，已暂停发送。请复制保存草稿后再切换项目。"
+                : "当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。"}
         </div>
       )}
       {(pending || offer || sending === "queue") && (
@@ -148,6 +155,11 @@ export function Composer({ input, submit }: Props) {
         <div className="toolbar flex items-center gap-[6px]">
           <Terminal />
           <strong id="agent">{current && agentName(current)}</strong>
+          {current?.proxyName && (
+            <span id="proxyName" title={current.proxyName}>
+              {current.proxyName}
+            </span>
+          )}
           {model && (
             <span id="model" title={(codex ? "会话模型" : "上次使用的模型") + " · " + model}>
               {model}

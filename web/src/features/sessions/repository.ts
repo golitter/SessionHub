@@ -1,7 +1,14 @@
 import { ApiError, ProxyClient } from "@/api/client"
-import type { Cursor, Project, RecordedModel, SendInput, Session, SessionPage, Turn } from "@/api/types"
+import type { Cursor, RecordedModel, SendInput, Session, SessionPage, Turn } from "@/api/types"
 import { withReadBudget } from "@/lib/deadlines"
-import { emptyListing, mergeListing, restoreSession, type Listing } from "./catalog"
+import {
+  emptyListing,
+  mergeListing,
+  restoreSession,
+  statusFor,
+  withProjects,
+  type Listing,
+} from "./catalog"
 import {
   emptyTimeline,
   historyPage,
@@ -18,19 +25,17 @@ export class Repository {
     return this.api.cache.getQueryData<Listing>(this.api.sessionsKey) ?? emptyListing
   }
 
-  get projects() {
-    return this.api.cache.getQueryData<Project[]>(this.api.projectsKey) ?? []
-  }
-
   timeline(session: Session) {
     return this.api.cache.getQueryData<Timeline>(this.api.historyKey(session)) ?? emptyTimeline
   }
 
   async open(signal: AbortSignal, deadline: number, previous?: Session) {
-    const [projects, first] = await Promise.all([this.api.projects(signal), this.api.sessions(signal)])
+    const [config, first] = await Promise.all([this.api.projects(signal), this.api.sessions(signal)])
     signal.throwIfAborted()
-    const agent = first.sessions[0]?.agent || projects[0]?.agent
-    const changed = !!(previous && agent && previous.agent !== agent)
+    const agent = first.sessions[0]?.agent || config.projects[0]?.agent
+    const changed =
+      !!previous &&
+      (first.proxies ? !previous.proxyId : !!previous.proxyId || (!!agent && previous.agent !== agent))
     const preferred = changed ? undefined : previous
     const budget = Math.min(12000, deadline - Date.now() - 1000)
     let page: SessionPage & { selected?: Session } = first
@@ -48,6 +53,7 @@ export class Repository {
     signal.throwIfAborted()
     const { sessions, nextCursor, selected } = page
     this.api.cache.setQueryData<Listing>(this.api.sessionsKey, {
+      ...withProjects(page, config),
       sessions,
       nextCursor,
       confirmed: sessions.length,
@@ -55,11 +61,22 @@ export class Repository {
     return { changed, preferred, selected, restoreFailed }
   }
 
-  async list(signal: AbortSignal, cursor?: Cursor, passive = false) {
+  async list(signal: AbortSignal, cursor?: Cursor, passive = false, restore?: Session) {
     const previous = this.listing
     return this.api.read(this.api.sessionsKey, signal, async () => {
-      const page = await this.api.sessions(signal, cursor)
-      return mergeListing(previous, page, !!cursor, passive)
+      // A reconnect may restore projects even if there are no sessions yet.
+      const [page, config] = await Promise.all([
+        this.api.sessions(signal, cursor),
+        previous.proxies ? this.api.projects(signal) : { projects: previous.projects },
+      ])
+      // A reconnect changes how the server divides the page among sources.
+      // The active conversation may now be on a later page.
+      const source = restore && statusFor(restore, page.proxies)
+      const result =
+        !cursor && restore && source?.online && !source.error
+          ? await restoreSession(page, (next) => this.api.sessions(signal, next, 100), restore.id)
+          : page
+      return mergeListing(previous, result, !!cursor, passive, config)
     })
   }
 
@@ -105,13 +122,13 @@ export class Repository {
   }
 
   updateSession(session: Session, created = false) {
-    const { sessions, confirmed, nextCursor } = this.listing
+    const { sessions, confirmed } = this.listing
     this.api.cache.setQueryData<Listing>(this.api.sessionsKey, {
+      ...this.listing,
       sessions: created
         ? [session, ...sessions]
         : sessions.map((s) => (s.id === session.id ? session : s)),
       confirmed: created ? confirmed + 1 : confirmed,
-      nextCursor,
     })
     if (created) this.api.cache.setQueryData(this.api.historyKey(session), emptyTimeline)
   }

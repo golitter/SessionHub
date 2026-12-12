@@ -1,5 +1,5 @@
 import { QueryClient, type QueryKey } from "@tanstack/react-query"
-import type { Cursor, HistoryPage, Project, SendInput, Session, SessionPage } from "./types"
+import type { Cursor, HistoryPage, ProjectPage, SendInput, Session, SessionPage } from "./types"
 
 // One client per browser workspace. The browser always uses its own origin;
 // only this layer knows how a proxy is addressed.
@@ -9,9 +9,16 @@ const sessionPath = (id: string) => "/sessions/" + encodeURIComponent(id)
 
 export class ApiError extends Error {
   status?: number
+  proxyOffline?: boolean
   offer?: string
   finishedRequest?: string
   finishedTurn?: string
+
+  // Only proxy_offline guarantees no forwarding. An interrupted gateway
+  // response may have been lost after the assistant started the turn.
+  get rejected() {
+    return this.proxyOffline || (this.status !== undefined && (this.status < 500 || this.status === 501))
+  }
 }
 
 export const noReply = "本轮已结束，但没有文字回复。请先核对原会话，重新发送会开启新一轮。"
@@ -53,10 +60,9 @@ export class ProxyClient {
     },
   })
   readonly scope = ["local"] as const
-  readonly projectsKey = [...this.scope, "projects"] as const
   readonly sessionsKey = [...this.scope, "sessions"] as const
   historyKey(session?: Session) {
-    return [...this.scope, "history", session?.agent, session?.id] as const
+    return [...this.scope, "history", session?.proxyId, session?.agent, session?.id] as const
   }
   onExpired?: () => void
 
@@ -98,17 +104,17 @@ export class ProxyClient {
       reason = "项目已不在配置列表中，请刷新页面核对。"
     if (status === 502 && result?.code === "subagent_unavailable")
       reason = "DSH 无法核实这条子会话的信息，请在原生 DSH 中查看父会话。"
+    const proxyOffline = status === 503 && result?.code === "proxy_offline"
+    if (proxyOffline) reason = "此代理已离线，请在代理恢复后刷新列表核对。"
     const error = new ApiError(reason)
     error.status = status
+    error.proxyOffline = proxyOffline
     if (status === 409 && result?.code === "active_writer") error.offer = result.requestId
     throw error
   }
 
-  projects(signal: AbortSignal) {
-    return this.read(this.projectsKey, signal, async (): Promise<Project[]> => {
-      const { projects } = await (await this.request("/projects", signal)).json()
-      return projects
-    })
+  async projects(signal: AbortSignal): Promise<ProjectPage> {
+    return (await this.request("/projects", signal)).json()
   }
 
   async sessions(signal: AbortSignal, cursor?: Cursor, limit?: number): Promise<SessionPage> {

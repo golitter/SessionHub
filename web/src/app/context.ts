@@ -2,7 +2,7 @@ import { createContext, useContext } from "react"
 import { skipToken, useQuery } from "@tanstack/react-query"
 import { useStore } from "zustand"
 import type { Workspace } from "@/stores/workspace"
-import type { Project, Session } from "@/api/types"
+import type { Session } from "@/api/types"
 import { emptyListing, type Listing } from "@/features/sessions/catalog"
 import { emptyTimeline, type Timeline } from "@/features/chat/timeline"
 
@@ -19,11 +19,6 @@ export function useView<T>(select: (state: ReturnType<Workspace["store"]["getSta
 
 // Reads are coordinated by the foreground scheduler. Observers must not
 // independently refetch on mount or on focus.
-const noProjects: Project[] = []
-export function useProjects() {
-  const { api } = useWorkspace().repo
-  return useQuery<Project[]>({ queryKey: api.projectsKey, queryFn: skipToken }).data ?? noProjects
-}
 export function useListing() {
   const { api } = useWorkspace().repo
   return useQuery<Listing>({ queryKey: api.sessionsKey, queryFn: skipToken }).data ?? emptyListing

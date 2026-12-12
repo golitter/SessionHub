@@ -16,10 +16,11 @@ import {
   SquarePen,
   UnfoldVertical,
 } from "lucide-react"
-import { logo, proxyName, useListing, useProjects, useView, useWorkspace } from "@/app/context"
+import { logo, proxyName, useListing, useView, useWorkspace } from "@/app/context"
 import type { Project, Session } from "@/api/types"
-import { agentName, folder, projectDraft } from "@/features/sessions/catalog"
+import { folder, projectDraft, projectKey, sourceKey, sourceName } from "@/features/sessions/catalog"
 import { Button, IconButton } from "@/components/ui/button"
+import { SourceFilter } from "./SourceFilter"
 
 function updated(session: Session) {
   if ("time" in session && typeof session.time === "string") return session.time
@@ -45,8 +46,7 @@ interface Props {
 export function Sidebar({ search, collapse, close, choose, guide, create, select }: Props) {
   const workspace = useWorkspace()
   const { current, connected, listing, sending, listError, status } = useView((s) => s)
-  const { sessions, nextCursor } = useListing()
-  const projects = useProjects()
+  const { sessions, projects, proxies, nextCursor } = useListing()
   const drafts = useStore(
     workspace.outbox.store,
     useShallow((state) =>
@@ -54,39 +54,50 @@ export function Sidebar({ search, collapse, close, choose, guide, create, select
     ),
   )
   const [filter, setFilter] = useState("")
+  const [source, setSource] = useState("")
   const [folded, setFolded] = useState(new Set<string>())
   const nav = useRef<HTMLElement>(null)
 
+  const currentGroup = current && projectKey(current)
+  const currentSource = current && sourceKey(current)
   useLayoutEffect(() => {
-    if (current?.projectId) {
+    if (current?.projectId && currentGroup) {
       setFilter("")
+      setSource((old) => (old === currentSource || old === current.agent ? old : ""))
       setFolded((old) => {
         const next = new Set(old)
-        next.delete(current.cwd)
+        next.delete(currentGroup)
         return next
       })
     }
     nav.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" })
-  }, [current?.id, current?.projectId, current?.cwd])
+  }, [current?.id, current?.projectId, current?.agent, currentGroup, currentSource])
 
   const query = filter.trim().toLowerCase()
+  function matches(item: Project | Session, label: string) {
+    if (source && source !== item.agent && source !== sourceKey(item)) return false
+    return [label, item.cwd, item.id, item.nativeId, item.agent, item.proxyName, item.proxyId].some(
+      (v) => v?.toLowerCase().includes(query),
+    )
+  }
   const groups = new Map<string, Session[]>()
-  const allowed = new Map(projects.map((p) => [p.cwd, p]))
+  const allowed = new Map(projects.map((p) => [projectKey(p), p]))
   for (const p of projects) {
-    if (![p.cwd, p.name].some((v) => v.toLowerCase().includes(query))) continue
+    if (!matches(p, p.name)) continue
     const draft = projectDraft(p)
-    groups.set(p.cwd, current?.id === draft.id || drafts.includes(p.id) ? [draft] : [])
+    groups.set(projectKey(p), current?.id === draft.id || drafts.includes(p.id) ? [draft] : [])
   }
   for (const s of sessions) {
-    if (![s.title, s.cwd, s.id, s.agent].some((v) => v?.toLowerCase().includes(query))) continue
-    if (!groups.has(s.cwd)) groups.set(s.cwd, [])
-    groups.get(s.cwd)!.push(s)
+    if (!matches(s, s.title)) continue
+    const key = projectKey(s)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(s)
   }
-  const collapsed = !!groups.size && [...groups.keys()].every((cwd) => folded.has(cwd))
-  function toggle(cwd: string) {
+  const collapsed = !!groups.size && [...groups.keys()].every((key) => folded.has(key))
+  function toggle(key: string) {
     const next = new Set(folded)
-    if (next.has(cwd)) next.delete(cwd)
-    else next.add(cwd)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
     setFolded(next)
   }
 
@@ -124,6 +135,16 @@ export function Sidebar({ search, collapse, close, choose, guide, create, select
         />
         <kbd>Ctrl K</kbd>
       </label>
+      {proxies && (
+        <SourceFilter
+          proxies={proxies}
+          value={source}
+          onChange={(key) => {
+            setSource(key)
+            setFolded(new Set())
+          }}
+        />
+      )}
       <div className="list-head">
         <span>{connected ? "项目会话" : "示例项目"}</span>
         {connected && (
@@ -146,49 +167,62 @@ export function Sidebar({ search, collapse, close, choose, guide, create, select
       </div>
       <nav ref={nav} aria-label="项目">
         <div id="projects" inert={!!sending}>
-          {[...groups].map(([cwd, entries]) => {
-            const project = allowed.get(cwd)
+          {[...groups].map(([key, entries]) => {
+            const project = allowed.get(key)
+            const item = project || entries[0]
+            const origin = item.proxyId ? sourceName(item) : ""
             return (
-              <section key={cwd}>
+              <section key={key}>
                 <div className="project-head flex items-center gap-[2px]">
                   <Button
                     variant="ghost"
                     className="project"
-                    title={cwd}
-                    aria-expanded={!folded.has(cwd)}
-                    onClick={() => toggle(cwd)}
+                    title={[item.cwd, origin].filter(Boolean).join(" · ")}
+                    aria-expanded={!folded.has(key)}
+                    onClick={() => toggle(key)}
                   >
                     <Folder />
-                    <span>{project?.name || folder(entries[0])}</span>
+                    <span>
+                      {project?.name || folder(entries[0])}
+                      {origin && <small className="source">{origin}</small>}
+                    </span>
                     <ChevronDown />
                   </Button>
                   {project && (
                     <IconButton
-                      label={"在 " + project.name + " 新建会话"}
-                      title={"在 " + cwd + " 新建会话"}
+                      label={["在 " + project.name + " 新建会话", origin].filter(Boolean).join(" · ")}
+                      title={["在 " + project.cwd + " 新建会话", origin].filter(Boolean).join(" · ")}
                       onClick={() => create(project)}
                     >
                       <Plus />
                     </IconButton>
                   )}
                 </div>
-                {!folded.has(cwd) &&
+                {!folded.has(key) &&
                   entries.map((s) => (
                     <Button
                       key={s.id}
                       variant="ghost"
                       className="row"
-                      title={[s.title, agentName(s), s.cwd, !s.projectId && s.id]
+                      title={[s.title, sourceName(s), s.cwd, !s.projectId && (s.nativeId || s.id)]
                         .filter(Boolean)
                         .join(" · ")}
-                      aria-label={s.projectId ? "继续编辑「" + project?.name + "」的新会话" : undefined}
+                      aria-label={
+                        s.projectId
+                          ? ["继续编辑「" + project?.name + "」的新会话", origin]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : undefined
+                      }
                       aria-current={s.id === current?.id ? true : undefined}
                       onClick={() => (s.projectId && project ? create(project) : select(s))}
                     >
                       {s.projectId ? <SquarePen /> : <MessageSquare />}
                       <span>
                         {s.readOnly && "子会话 · "}
-                        {s.blank && s.title === s.id ? "空白会话" : s.title || s.id}
+                        {s.blank && (s.title === s.id || s.title === s.nativeId)
+                          ? "空白会话"
+                          : s.title || s.nativeId || s.id}
                       </span>
                       <small>{s.projectId ? "草稿" : updated(s)}</small>
                     </Button>
@@ -196,7 +230,7 @@ export function Sidebar({ search, collapse, close, choose, guide, create, select
               </section>
             )
           })}
-          {!groups.size && <p>{query ? "没有匹配的会话" : "暂无会话"}</p>}
+          {!groups.size && <p>{query || source ? "没有匹配的会话" : "暂无会话"}</p>}
         </div>
         <Button
           id="moreSessions"
@@ -218,7 +252,7 @@ export function Sidebar({ search, collapse, close, choose, guide, create, select
           <Monitor />
         </span>
         <div>
-          <strong title={location.host}>{proxyName}</strong>
+          <strong title={location.host}>{proxies ? "统一后端" : proxyName}</strong>
           <span id="status" role="status">
             {status}
           </span>

@@ -8,7 +8,7 @@ import { Guide } from "./Guide"
 
 export function LoginPage() {
   const { login } = useWorkspace()
-  const { status, error, retry, connected } = useStore(login.store)
+  const { status, error, retry, connected, unified } = useStore(login.store)
   const field = useRef<HTMLInputElement>(null)
   const [reveal, setReveal] = useState(false)
   const [guide, setGuide] = useState(false)
@@ -58,7 +58,7 @@ export function LoginPage() {
           }}
         >
           <div className="login-label">
-            <label htmlFor="token">访问令牌或邮件登录码</label>
+            <label htmlFor="token">{unified ? "统一后端访问令牌" : "访问令牌或邮件登录码"}</label>
             <Button variant="ghost" id="guide" onClick={() => setGuide(true)}>
               查看指引
             </Button>
@@ -70,7 +70,7 @@ export function LoginPage() {
               id="token"
               aria-label="访问令牌"
               type={reveal ? "text" : "password"}
-              placeholder="请输入令牌或登录码"
+              placeholder={unified ? "请输入网页令牌" : "请输入令牌或登录码"}
               aria-describedby="hint loginNotice"
               autoCapitalize="none"
               spellCheck={false}
@@ -82,11 +82,11 @@ export function LoginPage() {
             </IconButton>
           </div>
           <p id="hint">
-            {lan && <span id="tokenHelp">HTTP 未加密，请仅在可信局域网登录。</span>}本浏览器记住登录 7
-            天，邮件登录有效 1 小时。
+            {lan && <span id="tokenHelp">HTTP 未加密，请仅在可信局域网登录。</span>}
+            {unified ? "本浏览器记住登录 7 天。" : "本浏览器记住登录 7 天，邮件登录有效 1 小时。"}
           </p>
           <Button type="submit" id="login">
-            {lan ? "连接代理" : "连接本机"}
+            {unified ? "连接统一后端" : lan ? "连接代理" : "连接本机"}
             <ArrowRight />
           </Button>
         </form>
@@ -109,7 +109,7 @@ export function LoginPage() {
           </Button>
         )}
       </div>
-      {guide && <Guide close={() => setGuide(false)} />}
+      {guide && <Guide unified={unified} close={() => setGuide(false)} />}
     </section>
   )
 }

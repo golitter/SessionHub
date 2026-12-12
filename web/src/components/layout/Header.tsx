@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type RefObject } from "react"
 import { ChevronRight, Folder, Info, Moon, PanelLeft, RefreshCw, SquarePen, Sun } from "lucide-react"
-import { useWorkspace, useView } from "@/app/context"
-import { folder } from "@/features/sessions/catalog"
+import { useListing, useWorkspace, useView } from "@/app/context"
+import { folder, sourceName } from "@/features/sessions/catalog"
 import { IconButton } from "@/components/ui/button"
 
 interface Props {
@@ -14,15 +14,17 @@ interface Props {
 export function Header({ open, opener, choose, details }: Props) {
   const workspace = useWorkspace()
   const { current, connected, sending, reading } = useView((s) => s)
-  const agent = current?.agent ?? workspace.repo.projects[0]?.agent
+  const { projects, proxies } = useListing()
+  const source = current || (!proxies && projects[0])
+  const label = source && sourceName(source)
   useEffect(() => {
-    if (!connected || !agent) return
+    if (!connected || !label) return
     const previous = document.title
-    document.title = (agent === "dsh" ? "DSH" : "Codex") + " · SessionHub"
+    document.title = label + " · SessionHub"
     return () => {
       document.title = previous
     }
-  }, [agent, connected])
+  }, [label, connected])
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"))
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", dark)
@@ -42,7 +44,14 @@ export function Header({ open, opener, choose, details }: Props) {
           <ChevronRight />
         </div>
       )}
-      <h1 id="title">{current?.title || current?.id || "暂无会话"}</h1>
+      <div className="min-w-0">
+        <h1 id="title">{current?.title || current?.nativeId || current?.id || "暂无会话"}</h1>
+        {current?.proxyId && (
+          <div className="source" title={label || undefined}>
+            {label}
+          </div>
+        )}
+      </div>
       {!connected && <span id="example">示例</span>}
       <div className="actions ml-auto flex items-center gap-[6px]">
         {connected && (
