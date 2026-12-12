@@ -14,10 +14,16 @@ export class ApiError extends Error {
   finishedRequest?: string
   finishedTurn?: string
 
-  // Only proxy_offline guarantees no forwarding. An interrupted gateway
-  // response may have been lost after the assistant started the turn.
+  historyCheckFailed?: boolean
+
+  // The proxy explicitly identifies failures that occurred before creation.
+  // An ordinary gateway error may follow an already submitted turn.
   get rejected() {
-    return this.proxyOffline || (this.status !== undefined && (this.status < 500 || this.status === 501))
+    return (
+      this.proxyOffline ||
+      this.historyCheckFailed ||
+      (this.status !== undefined && (this.status < 500 || this.status === 501))
+    )
   }
 }
 
@@ -83,7 +89,7 @@ export class ProxyClient {
     }
   }
 
-  private async request(path: string, signal: AbortSignal, body?: SendInput) {
+  private async request(path: string, signal: AbortSignal, body?: SendInput, creation?: Session) {
     const response = await fetch(api + path, {
       method: body ? "POST" : "GET",
       signal,
@@ -96,19 +102,28 @@ export class ProxyClient {
     const status = response.status
     let reason = result?.error || "请求失败，请稍后重试"
     if (status === 401) this.onExpired?.()
-    if (status === 409)
-      reason = path.startsWith("/projects/")
-        ? "项目目录已变化或暂时不可用，请检查代理配置。"
-        : "会话被占用。请等当前回复结束，或关闭占用它的应用后重试"
-    if (status === 404 && path.startsWith("/projects/"))
-      reason = "项目已不在配置列表中，请刷新页面核对。"
+    if (creation && status === 409)
+      reason = creation.independent
+        ? "无法创建独立工作目录，请检查代理所在机器的目录权限。"
+        : "项目目录已变化或暂时不可用，请刷新会话列表核对。"
+    else if (status === 409) reason = "会话被占用。请等当前回复结束，或关闭占用它的应用后重试"
+    if (creation && status === 404)
+      reason = creation.independent
+        ? "此助手暂时无法新建会话，请刷新会话列表后重新选择。"
+        : "此项目暂时无法新建会话，请刷新会话列表核对。"
     if (status === 502 && result?.code === "subagent_unavailable")
       reason = "DSH 无法核实这条子会话的信息，请在原生 DSH 中查看父会话。"
     const proxyOffline = status === 503 && result?.code === "proxy_offline"
     if (proxyOffline) reason = "此代理已离线，请在代理恢复后刷新列表核对。"
+    const historyCheckFailed =
+      creation?.fromHistory &&
+      (status === 502 || status === 504) &&
+      result?.code === "history_check_failed"
+    if (historyCheckFailed) reason = "暂时无法核对历史项目，尚未创建会话。请刷新列表后重试。"
     const error = new ApiError(reason)
     error.status = status
     error.proxyOffline = proxyOffline
+    error.historyCheckFailed = historyCheckFailed
     if (status === 409 && result?.code === "active_writer") error.offer = result.requestId
     throw error
   }
@@ -139,7 +154,7 @@ export class ProxyClient {
     const path = session.projectId
       ? "/projects/" + encodeURIComponent(session.projectId) + "/sessions"
       : sessionPath(session.id) + "/messages"
-    return this.request(path, signal, data)
+    return this.request(path, signal, data, session.projectId ? session : undefined)
   }
 
   async enqueue(id: string, data: Required<SendInput>, signal: AbortSignal) {

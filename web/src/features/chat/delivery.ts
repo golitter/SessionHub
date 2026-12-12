@@ -46,7 +46,9 @@ export async function sendMessage(
             !event.sessionId ||
             event.proxyId !== session.proxyId ||
             (session.proxyId && !event.nativeId) ||
-            event.cwd !== session.cwd ||
+            !event.cwd ||
+            !!event.independent !== !!session.independent ||
+            (!session.independent && event.cwd !== session.cwd) ||
             repo.listing.sessions.some((s) => s.id === event.sessionId)
           )
             throw new Error("新会话信息不匹配，请刷新列表核对。")
@@ -59,6 +61,8 @@ export async function sendMessage(
             title: text.trim().split("\n")[0].slice(0, 80),
             agent: session.agent,
             cwd: event.cwd,
+            independent: event.independent,
+            historyProjectId: session.fromHistory ? projectId : undefined,
             updatedAt: Math.floor(Date.now() / 1000),
             model: event.model,
             reasoningEffort: event.reasoningEffort,
@@ -88,7 +92,11 @@ export async function sendMessage(
           if (cwd === session.cwd && !model) return
           // DSH omits originalCwd in the list when it equals the current cwd.
           const original = session.originalCwd || session.cwd
-          session = { ...session, cwd }
+          session = {
+            ...session,
+            cwd,
+            historyProjectId: cwd === session.cwd ? session.historyProjectId : undefined,
+          }
           if (session.agent === "dsh") session.originalCwd = original === cwd ? undefined : original
           if (model) {
             session.model = model

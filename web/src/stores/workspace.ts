@@ -7,6 +7,7 @@ import { Outbox } from "@/features/chat/outbox"
 import { running } from "@/features/chat/timeline"
 import { examples } from "@/features/projects/examples"
 import {
+  creationProjects,
   offline,
   projectDraft,
   projectKey,
@@ -155,7 +156,7 @@ export class Workspace {
     })
     const { sessions, nextCursor, proxies } = this.repo.listing
     if (preferred?.projectId) {
-      const project = this.configuredProject(preferred)
+      const project = this.creationTarget(preferred)
       this.select(project ? projectDraft(project) : preferred, !project)
       return
     }
@@ -170,9 +171,13 @@ export class Workspace {
     this.select(previous || selected || this.firstSession(sessions), false, !restoreFailed && !fallback)
   }
 
-  private configuredProject(draft: Session) {
-    return this.repo.listing.projects.find(
-      (p) => p.id === draft.projectId && projectKey(p) === projectKey(draft),
+  private creationTarget(draft: Session) {
+    const list = this.repo.listing
+    const choices = draft.independent ? list.assistants : creationProjects(list)
+    return choices?.find(
+      (p) =>
+        projectKey(p) === projectKey(draft) &&
+        (p.id === draft.projectId || !!p.fromHistory !== !!draft.fromHistory),
     )
   }
 
@@ -185,8 +190,12 @@ export class Workspace {
   }
 
   create(project: Project) {
-    if (this.view.connected && !this.sendTask && this.repo.listing.projects.includes(project))
-      this.select(projectDraft(project))
+    if (!this.view.connected || this.sendTask) return
+    // A source may disappear between rendering the picker and the click.
+    // Never focus the previous conversation as if the choice had succeeded.
+    const draft = projectDraft(project)
+    const target = this.creationTarget(draft)
+    this.select(target ? projectDraft(target) : draft, !target)
   }
 
   select(current?: Session, missing = false, remember = true) {
@@ -212,11 +221,13 @@ export class Workspace {
   }
 
   private async updateList(signal: AbortSignal, cursor?: Cursor, passive = false) {
+    const draft = this.view.current
+    const restoreDraft = draft?.projectId && !draft.independent && (!passive || this.view.missing)
     const { sessions, confirmed, nextCursor, proxies } = await this.repo.list(
       signal,
       cursor,
       passive,
-      this.pendingRestore,
+      restoreDraft ? draft : this.pendingRestore,
     )
     signal.throwIfAborted()
     if (!cursor) this.lastListRead = Date.now()
@@ -229,14 +240,12 @@ export class Workspace {
     }
     if (!current) return
     if (current.projectId) {
-      if (proxies) {
-        const project = this.configuredProject(current)
-        this.set({
-          current: project ? projectDraft(project) : current,
-          missing: !project || offline(current, proxies),
-          notice: this.view.missing && project ? "" : this.view.notice,
-        })
-      }
+      const project = this.creationTarget(current)
+      this.set({
+        current: project ? projectDraft(project) : current,
+        missing: !project || offline(current, proxies),
+        notice: this.view.missing && project ? "" : this.view.notice,
+      })
       return
     }
     const listed = sessions.slice(0, confirmed).find((s) => s.id === current.id)

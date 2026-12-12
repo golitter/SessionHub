@@ -1,9 +1,18 @@
 import { ApiError, ProxyClient } from "@/api/client"
-import type { Cursor, RecordedModel, SendInput, Session, SessionPage, Turn } from "@/api/types"
+import type {
+  Cursor,
+  ProjectPage,
+  RecordedModel,
+  SendInput,
+  Session,
+  SessionPage,
+  Turn,
+} from "@/api/types"
 import { withReadBudget } from "@/lib/deadlines"
 import {
   emptyListing,
   mergeListing,
+  projectKey,
   restoreSession,
   statusFor,
   withProjects,
@@ -19,6 +28,13 @@ import {
   type Timeline,
 } from "@/features/chat/timeline"
 
+function needsLookup(session: Session | undefined, config: ProjectPage) {
+  return (
+    !session?.projectId ||
+    (!session.independent && !config.projects.some((p) => projectKey(p) === projectKey(session)))
+  )
+}
+
 export class Repository {
   readonly api = new ProxyClient()
   get listing() {
@@ -32,7 +48,7 @@ export class Repository {
   async open(signal: AbortSignal, deadline: number, previous?: Session) {
     const [config, first] = await Promise.all([this.api.projects(signal), this.api.sessions(signal)])
     signal.throwIfAborted()
-    const agent = first.sessions[0]?.agent || config.projects[0]?.agent
+    const agent = first.sessions[0]?.agent || config.assistants?.[0]?.agent || config.projects[0]?.agent
     const changed =
       !!previous &&
       (first.proxies ? !previous.proxyId : !!previous.proxyId || (!!agent && previous.agent !== agent))
@@ -40,10 +56,10 @@ export class Repository {
     const budget = Math.min(12000, deadline - Date.now() - 1000)
     let page: SessionPage & { selected?: Session } = first
     let restoreFailed = false
-    if (!preferred?.projectId) {
+    if (needsLookup(preferred, config)) {
       try {
         page = await withReadBudget(signal, budget, (child) =>
-          restoreSession(first, (cursor) => this.api.sessions(child, cursor, 100), preferred?.id),
+          restoreSession(first, (cursor) => this.api.sessions(child, cursor, 100), preferred),
         )
       } catch (error) {
         if (signal.aborted || (error instanceof ApiError && error.status === 401)) throw error
@@ -64,17 +80,20 @@ export class Repository {
   async list(signal: AbortSignal, cursor?: Cursor, passive = false, restore?: Session) {
     const previous = this.listing
     return this.api.read(this.api.sessionsKey, signal, async () => {
-      // A reconnect may restore projects even if there are no sessions yet.
+      // Direct proxies can also withdraw moved or replaced directories.
       const [page, config] = await Promise.all([
         this.api.sessions(signal, cursor),
-        previous.proxies ? this.api.projects(signal) : { projects: previous.projects },
+        this.api.projects(signal),
       ])
       // A reconnect changes how the server divides the page among sources.
       // The active conversation may now be on a later page.
       const source = restore && statusFor(restore, page.proxies)
       const result =
-        !cursor && restore && source?.online && !source.error
-          ? await restoreSession(page, (next) => this.api.sessions(signal, next, 100), restore.id)
+        !cursor &&
+        restore &&
+        needsLookup(restore, config) &&
+        (!page.proxies || (source?.online && !source.error))
+          ? await restoreSession(page, (next) => this.api.sessions(signal, next, 100), restore)
           : page
       return mergeListing(previous, result, !!cursor, passive, config)
     })

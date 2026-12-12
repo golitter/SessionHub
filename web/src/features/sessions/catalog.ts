@@ -2,6 +2,7 @@ import type { Agent, Project, ProjectPage, ProxyStatus, Session, SessionPage, So
 
 export interface Listing extends SessionPage {
   projects: Project[]
+  assistants?: Project[]
   proxies?: SourceStatus[]
   // A refresh may keep older rows visible while their new position is unknown.
   confirmed: number
@@ -16,22 +17,76 @@ type Assistant = Source & { agent: Agent }
 export const agentName = (s: { agent: Agent }) => (s.agent === "dsh" ? "DSH" : "Codex")
 export const sourceName = (s: Assistant) => [s.proxyName, agentName(s)].filter(Boolean).join(" · ")
 export const sourceKey = (s: Assistant) => JSON.stringify([s.proxyId, s.agent])
+export const matchesSource = (s: Assistant, filter: string) =>
+  !filter || filter === s.agent || filter === sourceKey(s)
 export const projectKey = (s: Session | Project) =>
-  s.proxyId ? JSON.stringify([s.proxyId, s.agent, s.cwd]) : s.cwd
+  JSON.stringify([s.proxyId, s.agent, !!s.independent, s.cwd])
 export const statusFor = <T extends ProxyStatus>(s: Assistant, proxies?: T[]) =>
   proxies?.find((p) => p.proxyId === s.proxyId && p.agent === s.agent)
 export const offline = (s: Assistant, proxies?: ProxyStatus[]) =>
   !!s.proxyId && !statusFor(s, proxies)?.online
 export const folder = (s: Session) =>
-  s.cwd?.split(/[\\/]/).filter(Boolean).pop() || s.cwd || "未指定目录"
+  s.independent ? "独立会话" : s.cwd?.split(/[\\/]/).filter(Boolean).pop() || s.cwd || "未指定目录"
+
+interface Choice extends Assistant {
+  project?: Project
+  offline?: boolean
+}
+
+// A source can still be visible when it cannot accept a new session.
+export function assistantChoices({ assistants = [], proxies }: ProjectPage, filter: string): Choice[] {
+  if (!proxies) return assistants.map((project) => ({ ...project, project }))
+  const available = new Map(assistants.map((p) => [sourceKey(p), p]))
+  return proxies
+    .filter((s) => matchesSource(s, filter))
+    .map((s) => ({
+      agent: s.agent,
+      proxyId: s.proxyId,
+      proxyName: s.name,
+      project: s.online ? available.get(sourceKey(s)) : undefined,
+      offline: !s.online,
+    }))
+}
+
+// Never infer permission to create from a path. Use a configured route or
+// an explicit history route advertised for this particular source and cwd.
+export function creationProjects({ projects, sessions, proxies }: Listing) {
+  const targets = new Map(projects.map((p) => [projectKey(p), p]))
+  for (const s of sessions) {
+    if (
+      !s.historyProjectId ||
+      s.independent ||
+      !s.cwd ||
+      offline(s, proxies) ||
+      statusFor(s, proxies)?.error
+    )
+      continue
+    const key = projectKey(s)
+    if (targets.has(key)) continue
+    targets.set(key, {
+      id: s.historyProjectId,
+      name: folder(s),
+      agent: s.agent,
+      cwd: s.cwd,
+      proxyId: s.proxyId,
+      proxyName: s.proxyName,
+      fromHistory: true,
+    })
+  }
+  return [...targets.values()]
+}
 
 export function projectDraft(project: Project): Session {
   return {
-    id: "draft:" + project.id,
+    // Configuration and history may advertise different routes to the same
+    // folder. A route change must not bypass an uncertain first submission.
+    id: "draft:" + projectKey(project),
     projectId: project.id,
     proxyId: project.proxyId,
     proxyName: project.proxyName,
     nativeId: project.nativeId,
+    independent: project.independent,
+    fromHistory: project.fromHistory,
     title: "新会话",
     agent: project.agent,
     cwd: project.cwd,
@@ -59,14 +114,28 @@ export function forgetSessions() {
   }
 }
 
+// Every page lists the whole fleet, but its cursor only queries a subset.
+// A retry can clear a read failure once the source contributes rows again.
+function pageSources(previous: ProxyStatus[] | undefined, page: SessionPage) {
+  if (!previous || !page.proxies) return page.proxies ?? previous
+  const read = new Set(page.sessions.map(sourceKey))
+  return page.proxies.map((p) => {
+    if (!p.online || p.error || read.has(sourceKey(p))) return p
+    const prior = statusFor(p, previous)
+    if (prior?.error) return { ...p, error: prior.error }
+    if (prior && !prior.online) return { ...p, error: "代理已重新连接，请刷新列表" }
+    return p
+  })
+}
+
 export async function restoreSession(
   first: SessionPage,
   loadPage: (cursor: string) => Promise<SessionPage>,
-  preferred?: string,
+  preferred?: Session,
 ): Promise<SessionPage & { selected?: Session }> {
-  const scope = first.proxies ? "unified" : first.sessions[0]?.agent
+  const scope = first.proxies ? "unified" : (first.sessions[0]?.agent ?? preferred?.agent)
   if (!scope) return first
-  let id = preferred
+  let id = preferred?.id
   if (!id) {
     try {
       id = localStorage.getItem(positionKey(scope)) ?? undefined
@@ -77,20 +146,32 @@ export async function restoreSession(
   if (!id) return first
   // Resolve positions through the authoritative list, never a direct request
   // to a URL derived from local storage.
+  // A DSH session can move. A draft follows the folder, while a saved
+  // conversation follows its native ID regardless of the current folder.
+  const folderKey = preferred?.projectId && projectKey(preferred)
+  const matches = (s: Session) =>
+    folderKey ? !!s.historyProjectId && projectKey(s) === folderKey : s.id === id
   const items = new Map(first.sessions.map((s) => [s.id, s]))
   const seen = new Set<string>()
-  let { nextCursor } = first
-  while (!items.has(id) && nextCursor && !seen.has(nextCursor)) {
+  let { nextCursor, proxies } = first
+  let selected = first.sessions.find(matches)
+  while (!selected && nextCursor && !seen.has(nextCursor)) {
     seen.add(nextCursor)
     const page = await loadPage(nextCursor)
     for (const session of page.sessions) items.set(session.id, session)
+    proxies = pageSources(proxies, page)
+    selected = page.sessions.find(matches)
     nextCursor = page.nextCursor
   }
-  const selected = items.get(id)
-  if (!selected && preferred && !nextCursor)
-    return { ...first, sessions: [...items.values()], nextCursor }
-  if (!selected || (scope !== "unified" && selected.agent !== scope)) return first
-  return { ...first, sessions: [...items.values()], nextCursor, selected }
+  if (!seen.size) return { ...first, selected }
+  const fallback = !selected && !preferred
+  const rows = fallback ? first.sessions : [...items.values()]
+  return {
+    proxies,
+    sessions: rows.filter((s) => !offline(s, proxies)),
+    nextCursor: fallback ? first.nextCursor : nextCursor,
+    selected: selected && (scope === "unified" || selected.agent === scope) ? selected : undefined,
+  }
 }
 
 // A project read can fail for one source while its sessions remain readable.
@@ -100,7 +181,8 @@ export function withProjects(page: SessionPage, config: ProjectPage) {
     projectError: statusFor(proxy, config.proxies)?.error,
   }))
   const projects = config.projects.filter((p) => !offline(p, proxies))
-  return { proxies, projects }
+  const assistants = config.assistants?.filter((p) => p.independent && p.id && !offline(p, proxies))
+  return { proxies, projects, assistants }
 }
 
 export function mergeListing(
@@ -111,6 +193,7 @@ export function mergeListing(
   config: ProjectPage,
 ): Listing {
   const { sessions, confirmed } = list
+  if (more) page = { ...page, proxies: pageSources(list.proxies, page) }
   const sameStart =
     passive &&
     page.nextCursor &&
@@ -125,5 +208,21 @@ export function mergeListing(
   if ((more || passive) && nextCursor) {
     for (const s of sessions) if (!items.has(s.id) && !offline(s, page.proxies)) items.set(s.id, s)
   }
-  return { ...withProjects(page, config), sessions: [...items.values()], confirmed: count, nextCursor }
+  // Keep older rows visible, but do not revive a withdrawn directory via
+  // their cached history route. A fresh route may still replace a preset.
+  const unavailable = new Set(list.projects.map(projectKey))
+  for (const p of config.projects) unavailable.delete(projectKey(p))
+  const fresh = new Set(page.sessions)
+  for (const s of page.sessions) {
+    if (!s.historyProjectId && !s.independent && !s.readOnly && !s.requiresMigration)
+      unavailable.add(projectKey(s))
+  }
+  const rows = [...items.values()].map((s) =>
+    s.historyProjectId &&
+    !fresh.has(s) &&
+    (unavailable.has(projectKey(s)) || statusFor(s, page.proxies)?.error)
+      ? { ...s, historyProjectId: undefined }
+      : s,
+  )
+  return { ...withProjects(page, config), sessions: rows, confirmed: count, nextCursor }
 }

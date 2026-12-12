@@ -21,6 +21,8 @@ export interface Project extends Source {
   agent: Agent
   cwd: string
   name: string
+  independent?: boolean
+  fromHistory?: boolean
 }
 
 export interface Model {
@@ -43,8 +45,11 @@ export interface Session extends Source, RecordedModel {
   title: string
   originalCwd?: string
   updatedAt?: number
+  independent?: boolean
+  historyProjectId?: string
   // Present only for an unsent project selection.
   projectId?: string
+  fromHistory?: boolean
 }
 
 export interface SessionPage {
@@ -55,6 +60,7 @@ export interface SessionPage {
 
 export interface ProjectPage {
   projects: Project[]
+  assistants?: Project[]
   proxies?: ProxyStatus[]
 }
 
@@ -90,6 +96,7 @@ export interface ReplyEvent extends Model, Source {
   type?: string
   sessionId?: string
   cwd?: string
+  independent?: boolean
   turnId?: string
   requestId?: string
   message?: string
