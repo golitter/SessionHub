@@ -1,8 +1,75 @@
 # SessionHub
 
-Manage conversations across AI assistants and coding agents.
+在浏览器里找到本机已有的编程助手会话，读完历史后接着聊。回复会写回原会话。
 
-**项目处于原型阶段。** Go 本机代理通过命令行和本地 HTTP 接口读取、续聊 Codex 会话，也提供实验性的 [DSH（DeepSeek Harness）接入](#试用本地-dsh-代理)。源码位于 [`local-proxy/`](local-proxy/)。Claude Code、跨设备访问和自动路由仍在[规划中](docs/TODOs.md)。
+**项目处于原型阶段。** 通过网页、命令行或 HTTP 接口查看和续聊已有的 Codex 会话，也可以试用 [DSH（DeepSeek Harness）接入](#试用本地-dsh-代理)。网页默认仅限本机，可按需开启[局域网访问](#在可信局域网中访问)。源码位于 [`local-proxy/`](local-proxy/)。Claude Code 和自动路由仍在[规划中](docs/TODOs.md)。
+
+## 在浏览器中续聊
+
+[网页](local-proxy/internal/httpapi/web/)随 Go 程序一起打包，无需单独安装前端依赖。在仓库根目录用 Go 1.22 或以上版本启动代理。
+
+```sh
+go run ./local-proxy/cmd/sessionhub serve
+```
+
+1. 在同一台电脑上打开 [SessionHub](http://127.0.0.1:3210/)。未连接时可浏览只读示例。默认使用 Codex，要连接 DSH，请在启动命令末尾加 `-agent dsh`。对应的 CLI 需要在 `PATH` 上。
+2. 复制终端中 `SessionHub bearer token` 后面的值，粘贴到页面底部，点击“连接本机”。如果已设置 `SESSIONHUB_TOKEN`，请使用自己设置的值。启用[启动邮件](#启动时发送登录邮件)后，也可以使用邮件中的一次性登录码。
+3. 左侧按工作目录分组。按 `Ctrl + K` 或 `⌘ + K` 搜索已加载的会话，点“加载更多会话”继续翻页。选中会话后可在右上角查看原生 ID 和目录。
+4. 确认目标后按 `Enter` 发送，`Shift + Enter` 换行。**发送会向原会话追加消息，可能消耗模型额度。** Codex 逐段显示回复，DSH 等待完整消息。需要创建会话或处理审批时，请回到原应用。
+
+切换会话会保留各自的草稿。刷新会话列表后，若加载到末页仍找不到当前会话，网页会暂停发送和排队，保留原对话与草稿。核对原应用后再刷新列表。**整页刷新或点“断开连接”会清除页面内的令牌与草稿。**
+
+连接、读取列表或手动刷新对话最多等待 60 秒。直接发送最多等 5 分 30 秒。若超时或回复中断，先点右上角“刷新对话”核对写回，网页不会自动重发。
+
+- Codex 直接发送不按请求 ID 去重。若原会话已有这条提问，请避免重复发送。
+- DSH 在结果未知时用相同正文重试会沿用请求 ID。若已确认本轮失败、中止或结束后没有文字回复，手动重发会开始新一轮。
+
+### 另一端正在使用 Codex 会话
+
+当原客户端持有写入权时，网页仍能读历史。若发送时 Codex 返回 `already has an active writer`，这条消息尚未提交，网页会保留草稿。
+
+- 希望原客户端继续处理时，点击一次“加入队列”。看到“已加入 Codex 队列”后，保持原会话打开，等待它处理。需要审批时，请回到原客户端操作。
+- 希望由网页直接续聊时，先让原客户端释放会话，再点击发送。修改草稿也会收起排队选项。
+
+排队需要支持 `thread/queue/add` 实验接口的 Codex，已用 Linux 上的 Codex CLI `0.177.3` 验证。网页最多等 30 秒接收入队回执，超时会保留草稿。点击排队后的两分钟内，网页会按消息 ID 和原文核对写回。切换到其他会话或将网页放到后台会暂停检查，计时仍会继续。登录失效时停止检查并提示重新连接。若回执丢失或等待超时，请在原客户端核对，或点“刷新对话”。**停止跟踪、刷新页面和关闭网页都不会撤回已入队的消息。**
+
+## 在可信局域网中访问
+
+**HTTP 会明文传输令牌和会话内容。** 只在可信的局域网中开启此模式。持有令牌的设备可以读取会话并发送消息。
+
+在代理电脑的仓库根目录运行以下命令，将 `192.168.1.5` 换成这台电脑的局域网私有 IP。默认端口被占用时，可在命令末尾加 `-listen 127.0.0.1:0` 使用空闲端口。若只想临时测试，可设置 `SESSIONHUB_MAIL_CONFIG=off` 关闭启动邮件。
+
+```sh
+go run ./local-proxy/cmd/sessionhub serve -lan 192.168.1.5
+```
+
+1. 在同一局域网的手机或电脑上打开终端中 `SessionHub LAN at` 后面的网址，例如 `http://192.168.1.5:3210/`。先看到示例会话就说明网页可达。
+2. 核对网址后，粘贴代理的终端令牌或[邮件登录码](#启动时发送登录邮件)，点击“连接代理”。连接后示例会切换到代理所在电脑的会话。
+3. 结束时在代理终端按 `Ctrl + C`，两个地址都会停止服务。重新运行不带 `-lan` 的命令可恢复仅限本机访问。
+
+`-lan` 只接受一个私有 IP，端口沿用 `-listen` 的配置，不接受 `0.0.0.0` 或公网 IP。两个入口共用令牌和会话写入限制，代理只接受来自回环或私有 IP 的连接。若本机能打开而其他设备打不开，请检查两台设备之间是否允许互访，以及主机防火墙是否允许该局域网访问指定端口。
+
+## 启动时发送登录邮件
+
+启动邮件默认关闭。安装[腾讯 Agently Mail](https://github.com/Tencent/AgentlyMail) 的 `agently-cli` 后，可复用同一系统用户已授权的工作区。在 Linux 任意目录执行以下命令核对主发件地址，将 `monitor` 换成自己的工作区名。
+
+```sh
+AGENTLY_WORKSPACE=monitor agently-cli +me
+```
+
+在用户配置目录创建 `sessionhub/startup-mail.json`，只允许当前用户读写。Linux 默认路径为 `~/.config/sessionhub/startup-mail.json`，Windows 使用 `%AppData%\sessionhub\startup-mail.json`。将下面的示例换成实际主发件地址、自己的收件地址和工作区名。
+
+```json
+{
+  "from": "sender@agent.qq.com",
+  "to": "owner@example.com",
+  "workspace": "monitor"
+}
+```
+
+配置生效后，每次 `serve` 成功监听都会核对发件账号，向指定邮箱提交一封含实际网址、端口和一次性登录码的通知。手机访问需启用 `-lan`。**登录码从启动起 10 分钟内可用一次，登录后有效 1 小时。** 邮件中不包含主令牌。断开或整页刷新后请用终端令牌重新连接。
+
+发件失败不会阻止代理启动。如何指定程序路径、切换配置文件、处理授权问题或核对投递结果，见[启动邮件配置](local-proxy/docs/startup-mail.md)。
 
 ## 试用本地 Codex 原型
 
@@ -34,28 +101,31 @@ go run ./local-proxy/cmd/sessionhub send -agent dsh -request-id followup-001 SES
 
 ## 启动本地 HTTP 接口
 
-每个代理进程服务一个助手，默认使用 Codex。可在仓库根目录的两个终端分别启动。代理只监听本机回环地址，并在终端显示本次启动的令牌。需要固定令牌时，可在启动前设置 `SESSIONHUB_TOKEN`。
+每个代理进程服务一个助手，默认使用 Codex。可在仓库根目录的两个终端分别启动。代理默认只监听本机回环地址，并在终端显示本次启动的令牌。需要固定令牌时，可在启动前设置 `SESSIONHUB_TOKEN`。启用启动邮件时，两个进程会分别发送各自的通知。
 
 ```sh
 go run ./local-proxy/cmd/sessionhub serve
 go run ./local-proxy/cmd/sessionhub serve -agent dsh -listen 127.0.0.1:3211
 ```
 
-第一个进程默认监听 `127.0.0.1:3210`。两者使用相同的接口路径。
+分别打开 [Codex 网页](http://127.0.0.1:3210/) 和 [DSH 网页](http://127.0.0.1:3211/)，使用对应进程的令牌。两个进程提供相同的接口路径。
 
 | 方法 | 路径 | 输入与输出 |
 | --- | --- | --- |
+| `POST` | `/api/v1/mail-login` | 用 `Authorization: Bearer 登录码` 兑换独立的临时 `token`，无需正文。失效或重复兑换返回 HTTP `401`。 |
+| `DELETE` | `/api/v1/mail-login` | 携带本次兑换的临时令牌，主动结束登录。成功返回 HTTP `204`，主令牌不受影响。 |
 | `GET` | `/api/v1/sessions` | 可传 `cwd`、`limit`、`cursor`。返回会话列表和下一页游标。 |
 | `GET` | `/api/v1/sessions/{id}/history` | 可传 `limit`、`cursor`。返回原会话的历史和下一页游标。 |
 | `POST` | `/api/v1/sessions/{id}/messages` | 请求正文为 `{"text":"继续分析昨天的问题"}`。回复逐行返回 JSON 事件。 |
+| `POST` | `/api/v1/sessions/{id}/queue` | 仅在 Codex 返回 `active_writer` 后由用户确认，传原始 `text` 和本次冲突返回的 `requestId`。 |
 
-各接口接收 `Authorization: Bearer TOKEN`。发送消息时使用 `Content-Type: application/json`。`turn.accepted` 表示上游已接收请求，`turn/completed` 的状态表示最终结果。开始回复后，若代理在收到 `turn/completed` 前遇到上游错误，会发送 `turn.error`。JSON 响应与每条流式事件的 HTTP 写入均限时 15 秒。写入超时会结束本次响应，正在发送的会话也会释放占用。同一个代理进程对同一会话只允许一次写入，新消息并发提交时返回 HTTP `409`。此时仍可用原请求 ID 和原文取回 DSH 已完成的回复。
+会话接口使用 `Authorization: Bearer TOKEN`，可传主令牌或兑换的临时令牌。发送消息时使用 `Content-Type: application/json`。收到 `turn.accepted` 后继续读取事件，按 `turn/completed` 中的状态或 `turn.error` 判断结果。字段、示例、状态码和重试条件见[会话 HTTP 接口](docs/reference/session-api.md)。
 
-DSH 的请求正文可带 `requestId`，例如 `{"text":"继续昨天的问题","requestId":"followup-001"}`。该字段为 1 至 128 字节的字符串，不能有首尾空白或换行。Codex 暂不支持该字段。DSH 在确认原会话写回后按完整消息返回 `item/completed`，最后发出 `turn/completed`。这条路径暂不逐字推送，也不代答审批。收到 `turn.error` 时可通过其中的 `requestId` 核对原请求。
+## 网页回归测试
 
-DSH 模型出错时，`turn.error` 和历史轮次会保留上游提供的 `errorCode`。`AUTH` 提示检查 DSH 模型凭据，`INVALID_REQUEST` 提示检查输入和模型设置。收到 `input-required` 时，请在 DSH 中处理问题或审批。
+在仓库根目录运行 `go test -count=1 ./...`，可检查内嵌页面、双地址监听、模拟启动邮件、登录与排队。安装 Node.js 和 Playwright 后，还可以用[浏览器脚本](local-proxy/scripts/test-web.cjs)检查手机与桌面布局、历史分页、草稿、排队及断线重试。
 
-DSH 返回 HTTP `409` 且错误包含 `session/writer-held` 时，保留原请求，关闭持有会话的另一个 DSH 进程后重试。代理的 Web Host 也可能持续占用写过的会话，需要切回桌面端时先停止对应的 `serve` 进程。Web Host 意外退出时，代理会停止监听并以非零状态退出。用原启动命令重启代理，核对历史后按需重试。若使用自动生成的令牌，请改用新令牌。
+[网页与局域网验收](docs/testing/web-session-roundtrip.md)提供可复跑命令、独立测试端口、跨设备操作和实测记录。自动回归使用临时服务，关闭或模拟真实发信。
 
 ## Windows 验收
 
