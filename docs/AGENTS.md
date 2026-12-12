@@ -26,5 +26,6 @@
 - [功能规划](TODOs.md) — 新增功能或调整验收条件时，更新对应条目。
 - [启动邮件配置](../local-proxy/docs/startup-mail.md) — 选择已有的 Agently 工作区，配置收发地址并排查通知失败。
 - [会话 HTTP 接口](reference/session-api.md) — 查阅登录、分页、发送事件、排队确认与断线重试的约定。
+- [网页与本机代理](implementation-details/web-client.md) — 查阅 React 网页的加载方式、状态保存范围、发送与历史同步流程。
 - [网页与局域网验收](testing/web-session-roundtrip.md) — 复跑浏览器回归，验收手机登录、Codex 排队及原会话写回。
 - [DSH 续聊实验](testing/dsh-session-roundtrip.md) — 复跑本地会话读取和原会话续聊，核对 Windows 验收条件。

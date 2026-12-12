@@ -14,7 +14,9 @@
     "lint": "eslint src vite.config.ts --max-warnings=0",
     "format": "prettier --write src vite.config.ts eslint.config.js index.html static/unbuilt.html package.json components.json tsconfig.json",
     "format:check": "prettier --check src vite.config.ts eslint.config.js index.html static/unbuilt.html package.json components.json tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "node tests/test-web.cjs",
+    "test:dev": "node --test-name-pattern=\"browser login survives|new conversation uses only|choosing a project while|an example can be|keyboard navigation|one cookie check|independent UI can\" tests/test-web.cjs --dev"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.3",

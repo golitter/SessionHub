@@ -21,6 +21,7 @@ import (
 	"sessionhub/local-proxy/internal/dsh"
 	"sessionhub/local-proxy/internal/httpapi"
 	"sessionhub/local-proxy/internal/session"
+	"sessionhub/web"
 )
 
 const usage = `SessionHub local session proxy
@@ -244,7 +245,7 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 		login, code, mailErr = httpapi.NewMailLogin()
 	}
 	// Both addresses share the write lock and the one-time login.
-	handler := httpapi.NewHandlerWithMailLogin(adapter, token, login, projects...)
+	handler := web.WithAPI(httpapi.NewHandlerWithMailLogin(adapter, token, login, projects...))
 	if lanIP != "" {
 		handler = privateClients(handler)
 	}

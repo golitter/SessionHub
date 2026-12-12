@@ -44,9 +44,6 @@ func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailL
 	browsers := newBrowserSessions(login)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if serveWeb(w, r) {
-			return
-		}
 		auth := r.Header.Get("Authorization")
 		master := token != "" && subtle.ConstantTimeCompare([]byte(auth), authorization) == 1
 		if token != "" && r.URL.Path == "/api/v1/browser-session" {

@@ -1,5 +1,5 @@
 // Run with Node and Playwright against a freshly built SessionHub binary.
-// Only the external session data is simulated. The page comes from the binary.
+// Only external session data is simulated. Use --dev to serve the UI through Vite.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
@@ -8,9 +8,12 @@ const path = require("node:path");
 const { chromium } = require("playwright");
 
 const token = "web-test-only";
-let proxy, browser, url;
+const dev = process.argv[2] === "--dev";
+const binary = process.argv[dev ? 3 : 2];
+if (!binary) throw new Error("Usage: node tests/test-web.cjs [--dev] /path/to/sessionhub");
+let proxy, browser, url, vite;
 before(async () => {
-  proxy = spawn(process.argv[2], [
+  proxy = spawn(binary, [
     "serve", "-listen", "127.0.0.1:0", "-codex", "unused-test-codex",
     "-project", __dirname, "-project", path.dirname(__dirname),
   ], {
@@ -19,12 +22,24 @@ before(async () => {
   const [line] = await once(proxy.stderr, "data");
   url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
   assert.ok(url, String(line));
+  if (dev) {
+    process.env.SESSIONHUB_DEV_PORT = new URL(url).port;
+    const { createServer } = await import("vite");
+    vite = await createServer({
+      root: path.dirname(__dirname),
+      server: { port: 0, host: "127.0.0.1", strictPort: true },
+      logLevel: "warn",
+    });
+    await vite.listen();
+    url = new URL(vite.resolvedUrls.local[0]).origin;
+  }
   browser = await chromium.launch();
 });
 
 after(async () => {
   proxy?.kill();
   await browser?.close();
+  await vite?.close();
 });
 
 async function open(t, width = 1280, lan = false) {
@@ -32,7 +47,7 @@ async function open(t, width = 1280, lan = false) {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
-  page.setDefaultTimeout(3500);
+  page.setDefaultTimeout(dev ? 15000 : 3500);
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, []);
@@ -138,6 +153,24 @@ test("browser login survives reload and a second tab, logout clears the grant", 
   await button(page, "连接本机").waitFor();
   assert.deepEqual(await context.cookies(), []);
   assert.equal(logins, 1);
+});
+
+test("choosing a project while chat is loading focuses the composer when it arrives", async t => {
+  const page = await open(t);
+  const chunk = Promise.withResolvers();
+  await page.route(dev ? "**/features/chat/Chat.tsx*" : "**/web/assets/Chat-*.js", async route => {
+    await chunk.promise;
+    await route.continue();
+  });
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions: [] } }));
+  await login(page);
+  await page.getByText("正在加载对话…").waitFor();
+  await button(page, "新建会话").click();
+  await page.locator("#choices button").first().click();
+  chunk.resolve();
+  const message = page.locator("#message");
+  await message.waitFor();
+  assert.ok(await message.evaluate(el => el === document.activeElement));
 });
 
 test("new conversation uses only configured projects and attaches to the fresh native session", async t => {
@@ -651,6 +684,28 @@ test("live sync merges desktop turns, preserves older pages, updates model and r
   assert.ok(await button(page, "发送消息").isEnabled());
 });
 
+test("sync respects a reader who has moved before the browser delivers the scroll event", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  const turns = [{ id: "t1", status: "completed", items: [user("问题 A"), reply("较长的回答\n".repeat(75))] }];
+  await page.route("**/A/history*", r => r.fulfill({ json: { sessionId: "A", turns } }));
+  await button(page, "刷新对话").click();
+  await page.getByText(/较长的回答/).waitFor();
+  const scroll = page.locator("#scroll");
+  assert.ok(await scroll.evaluate(el => el.scrollTop > 100));
+  await scroll.evaluate(el => {
+    // The DOM has the new scrollTop immediately. Delivery to React may
+    // follow the next history update, so withhold this one notification.
+    el.addEventListener("scroll", e => e.stopImmediatePropagation(), { capture: true, once: true });
+    el.scrollTop = 23;
+  });
+  turns.unshift({ id: "t2", status: "completed", items: [reply("刚到达的桌面消息")] });
+  await page.clock.fastForward(9000);
+  await page.getByText("刚到达的桌面消息").waitFor();
+  assert.equal(await scroll.evaluate(el => el.scrollTop), 23);
+});
+
 test("a slow automatic read never blocks composing and cannot overwrite another chat", async t => {
   const page = await open(t);
   await page.clock.install();
@@ -889,7 +944,9 @@ test("replaying a DSH turn shown as running does not strand later turns", async 
   await input.fill("断线提问");
   await input.press("Enter");
   await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
-  const current = { id: "dsh-2", status: "inProgress", items: [{ ...user("断线提问"), requestId: sent[0] }] };
+  const current = { id: "dsh-2", status: "inProgress", items: [
+    user("同轮原问题"), reply("同轮原回复"), { ...user("断线提问"), requestId: sent[0] },
+  ] };
   const turns = [current, { id: "t1", status: "completed", items: [user("问题 A"), reply("回复 A <b>原文</b>")] }];
   await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns } }));
   await page.clock.fastForward(9000);
@@ -897,6 +954,9 @@ test("replaying a DSH turn shown as running does not strand later turns", async 
   await input.press("Enter");
   await page.getByText("重放回复").waitFor();
   assert.equal(sent[0], sent[1]);
+  for (const text of ["同轮原问题", "同轮原回复", "断线提问"]) {
+    assert.equal(await page.getByText(text, { exact: true }).count(), 1, text);
+  }
   current.status = "completed";
   current.items.push(reply("重放回复"));
   turns.unshift({ id: "dsh-3", status: "completed", items: [reply("下一轮桌面回答")] });
@@ -947,6 +1007,30 @@ test("reauthentication never carries unsent input to a different assistant on th
   await login(page);
   await page.locator("#agent").getByText("DSH", { exact: true }).waitFor();
   assert.equal(await page.locator("#message").inputValue(), "");
+});
+
+test("a delayed assistant change after an empty login clears the old input and reloads history", async t => {
+  const page = await open(t);
+  await page.route("**/api/v1/projects", r => r.fulfill({ json: { projects: [] } }));
+  await connect(page, "codex");
+  await page.locator("#message").fill("旧助手的临时输入");
+  await page.route("**/api/v1/sessions", r => r.fulfill({ status: 401, json: {} }), { times: 1 });
+  await button(page, "刷新会话列表").click();
+  await button(page, "连接本机").waitFor();
+  const sessions = [];
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions, nextCursor: null } }));
+  await login(page);
+  await page.locator("#unavailable").waitFor();
+  sessions.push(topic("A", "dsh"));
+  await page.route("**/A/history*", r => r.fulfill({ json: {
+    sessionId: "A", turns: [{ id: "dsh-1", status: "completed", items: [user("新助手消息")] }],
+  } }));
+  await button(page, "刷新会话列表").click();
+  await page.locator("#agent").getByText("DSH", { exact: true }).waitFor();
+  assert.equal(await page.locator("#message").inputValue(), "");
+  await page.getByText("新助手消息", { exact: true }).waitFor();
+  assert.equal(await page.getByText("问题 A", { exact: true }).count(), 0);
+  assert.ok(await page.locator("#send").isDisabled());
 });
 
 test("when the list order changes live paging must fill gaps before a previously loaded cursor", async t => {
@@ -1324,6 +1408,7 @@ test("keyboard navigation can skip the sidebar and return to search", async t =>
   const page = await open(t);
   await button(page, "浏览示例").click();
   await page.keyboard.press("Tab");
+  assert.equal(await page.getByRole("link", { name: "跳到对话" }).evaluate(link => link === document.activeElement), true);
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement.tagName), "MAIN");
   await page.keyboard.press("Control+k");
@@ -1599,6 +1684,40 @@ test("a live Codex turn may look interrupted to a separate history reader", asyn
   await page.route("**/A/history*", route => queuedHistory(route, "draft-a"));
   await page.getByText("原会话已回复").waitFor({ timeout: 8000 });
   assert.equal(await input.inputValue(), "下一轮");
+  assert.ok(await button(page, "发送消息").isEnabled());
+});
+
+test("queue tracking after a failed switch back recovers without leaving an error or loading state", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", activeWriter);
+  await page.route("**/A/queue", route => route.fulfill({
+    status: 202, json: { sessionId: "A", requestId: "draft-a", queueId: "native-q" },
+  }));
+  const input = page.locator("#message");
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  await input.fill("下一条消息");
+  await button(page, "加载更多会话").click();
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  await page.route("**/A/history*", r => queuedHistory(r, "draft-a"));
+  await page.route("**/A/history*", r => r.fulfill({
+    status: 503, json: { error: "历史读取暂时不可用" },
+  }), { times: 2 });
+  await page.getByRole("button", { name: /测试会话 A/ }).click();
+  await page.getByText("历史读取暂时不可用").waitFor();
+  const failed = page.waitForResponse("**/A/history*");
+  await page.clock.fastForward(3100);
+  assert.equal((await failed).status(), 503);
+  await page.waitForFunction(() => !document.querySelector("#reload").disabled);
+  assert.equal(await page.getByText("正在读取会话…").count(), 0);
+  await page.clock.fastForward(3100);
+  await page.getByText("原会话已回复").waitFor();
+  assert.equal(await page.getByText("历史读取暂时不可用").count(), 0);
+  assert.equal(await input.inputValue(), "下一条消息");
   assert.ok(await button(page, "发送消息").isEnabled());
 });
 
@@ -1932,4 +2051,204 @@ test("a disconnect after turn completion keeps the answer and never restores a s
   assert.equal(await input.inputValue(), "");
   assert.match(await page.getByRole("log").innerText(), /已经提交的问题[^]*已完成的回复/);
   assert.ok(await button(page, "发送消息").isDisabled());
+});
+
+test("an example can be reopened through its own route without loading private history", async t => {
+  const page = await open(t);
+  const reads = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.startsWith("/api/v1/")) reads.push(request.method());
+  });
+  await button(page, "浏览示例").click();
+  await page.getByRole("log").locator("pre").first().waitFor();
+  assert.equal(new URL(page.url()).hash, "#/examples");
+  await page.reload();
+  await page.getByRole("log").locator("pre").first().waitFor();
+  assert.deepEqual(reads, []);
+  await button(page, "返回登录").click();
+  await button(page, "连接本机").waitFor();
+});
+
+test("mobile drawer dims the conversation and can be dismissed outside", async t => {
+  const page = await open(t, 375);
+  await button(page, "浏览示例").click();
+  await button(page, "打开会话列表").click();
+  assert.ok(await page.locator("main").evaluate(node => node.inert));
+  assert.equal(await page.getByRole("link", { name: "跳到对话" }).count(), 0);
+  assert.equal(await page.locator("#scrim").isVisible(), true);
+  await page.mouse.click(365, 200);
+  await button(page, "打开会话列表").waitFor();
+  assert.equal(await page.locator("main").evaluate(node => node.inert), false);
+  assert.equal(await page.getByRole("link", { name: "跳到对话" }).count(), 1);
+});
+
+test("a single line Markdown quote has no extra blank lines from the renderer", async t => {
+  const page = await open(t);
+  await connect(page, "codex", route => stream(route, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply("> 只有一行") } }, completed,
+  ]));
+  await page.locator("#message").fill("引用");
+  await button(page, "发送消息").click();
+  const quote = page.locator("blockquote");
+  await quote.waitFor();
+  assert.ok(await quote.evaluate(node => node.offsetHeight < parseFloat(getComputedStyle(node).lineHeight) * 2));
+});
+
+test("one cookie check per page load even when React remounts effects", async t => {
+  const page = await open(t);
+  let checks = 0;
+  page.on("request", request => {
+    if (request.method() === "GET" && request.url().endsWith("/browser-session")) checks++;
+  });
+  await page.reload();
+  await button(page, "连接本机").waitFor();
+  assert.equal(checks, 1);
+});
+
+test("switching back during writeback keeps the completed reply until native history catches up", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", route => stream(route, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply("正在写回的回复") } }, completed,
+  ]));
+  await page.locator("#message").fill("原文");
+  await button(page, "发送消息").click();
+  await page.getByText("正在写回的回复").waitFor();
+  await button(page, "加载更多会话").click();
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  assert.equal(await page.getByText("正在写回的回复").count(), 0);
+  await page.getByRole("button", { name: /测试会话 A/ }).click();
+  await page.getByText("问题 A", { exact: true }).waitFor();
+  assert.equal(await page.getByText("正在写回的回复").count(), 1);
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns: [
+    { id: "t2", status: "completed", items: [user("原文"), reply("原生确认的回复")] },
+    { id: "t1", status: "completed", items: [user("问题 A")] },
+  ] } }));
+  await page.clock.fastForward(9000);
+  await page.getByText("原生确认的回复").waitFor();
+  assert.equal(await page.getByText("正在写回的回复").count(), 0);
+  assert.equal(await page.getByText("原文", { exact: true }).count(), 1);
+});
+
+test("loading an older page respects scrolling while that page is in flight", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  const older = Promise.withResolvers();
+  await page.route("**/A/history*", r => {
+    if (new URL(r.request().url()).searchParams.has("cursor"))
+      return older.promise.then(json => r.fulfill({ json }));
+    return r.fulfill({ json: { sessionId: "A", nextCursor: "older", turns: [
+      { id: "t1", status: "completed", items: [reply("原有记录\n".repeat(75))] },
+    ] } });
+  });
+  await button(page, "刷新对话").click();
+  await page.getByText(/原有记录/).waitFor();
+  const scroll = page.locator("#scroll");
+  await scroll.evaluate(el => { el.scrollTop = 0; });
+  const requested = page.waitForRequest("**/A/history?cursor=older");
+  await button(page, "加载更早的消息").click();
+  await requested;
+  const before = await scroll.evaluate(el => {
+    el.scrollTop = 137;
+    return el.scrollHeight - el.scrollTop;
+  });
+  older.resolve({ sessionId: "A", turns: [
+    { id: "t0", status: "completed", items: [reply("更早的记录\n".repeat(35))] },
+  ] });
+  await page.getByText(/更早的记录/).waitFor();
+  const after = await scroll.evaluate(el => el.scrollHeight - el.scrollTop);
+  assert.ok(Math.abs(after - before) < 2, `distance from bottom changed from ${before} to ${after}`);
+});
+
+test("a failed older page does not move the reader when a newer message arrives", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  const first = { id: "t1", status: "completed", items: [user("问题 A"), reply("原有内容\n".repeat(75))] };
+  let next = false;
+  await page.route("**/A/history*", route => {
+    if (new URL(route.request().url()).searchParams.has("cursor"))
+      return route.fulfill({ status: 500, json: { error: "暂时无法读取旧页" } });
+    const added = { id: "t2", status: "completed", items: [user("新问题"), reply("新消息\n".repeat(55))] };
+    return route.fulfill({ json: { sessionId: "A", nextCursor: "older", turns: next ? [added, first] : [first] } });
+  });
+  await button(page, "刷新对话").click();
+  await page.getByText(/原有内容/).waitFor();
+  await button(page, "加载更早的消息").click();
+  await page.getByText("暂时无法读取旧页").waitFor();
+  await page.locator("#scroll").evaluate(el => { el.scrollTop = 41; el.dispatchEvent(new Event("scroll")); });
+  next = true;
+  await page.clock.fastForward(9000);
+  await page.getByText("新问题").waitFor();
+  assert.equal(await page.locator("#scroll").evaluate(el => el.scrollTop), 41);
+});
+
+test("the independent UI can preview examples while its proxy is offline", async t => {
+  const page = await open(t);
+  await page.route("**/api/v1/browser-session", route => route.abort());
+  await page.reload();
+  await button(page, "重试加载").waitFor();
+  assert.ok(await button(page, "浏览示例").isVisible());
+  await button(page, "浏览示例").click();
+  await page.getByRole("log").locator("pre").first().waitFor();
+  await page.unroute("**/api/v1/browser-session");
+  await button(page, "返回登录").click();
+  await button(page, "连接本机").waitFor();
+});
+
+test("a missing conversation bundle offers a reload instead of a blank page", async t => {
+  const page = await open(t);
+  await page.route("**/web/assets/Chat-*.js", route => route.abort(), { times: 1 });
+  await button(page, "浏览示例").click();
+  await button(page, "重新加载网页").click();
+  await page.getByRole("log").locator("pre").first().waitFor();
+  await button(page, "返回登录").click();
+  await button(page, "连接本机").waitFor();
+});
+
+test("DSH keeps the draft and request ID when a response belongs to another request", async t => {
+  const page = await open(t);
+  const posts = [];
+  await connect(page, "dsh", route => {
+    const data = route.request().postDataJSON();
+    posts.push(data);
+    const requestId = posts.length === 1 ? "different" : data.requestId;
+    const text = posts.length === 1 ? "别的回复" : "确认本次回复";
+    return stream(route, [
+      { type: "turn.accepted", sessionId: "A", requestId },
+      { method: "item/completed", requestId, params: { threadId: "A", turnId: "t2", item: reply(text) } },
+      { ...completed, type: "dsh.event", requestId },
+    ]);
+  });
+  const input = page.locator("#message");
+  await input.fill("需要核对的消息");
+  await input.press("Enter");
+  await page.waitForFunction(() => !document.querySelector("#message").disabled);
+  assert.equal(await input.inputValue(), "需要核对的消息");
+  assert.equal(await page.getByText("别的回复").count(), 0);
+  assert.match(await page.getByRole("alert").innerText(), /请求/);
+  await input.press("Enter");
+  await page.getByText("确认本次回复", { exact: true }).waitFor();
+  assert.ok(posts[0].requestId);
+  assert.deepEqual(posts, [posts[0], posts[0]]);
+});
+
+test("DSH displays the working directory confirmed at acceptance without waiting for a list refresh", async t => {
+  const page = await open(t);
+  await connect(page, "dsh", route => {
+    const { requestId } = route.request().postDataJSON();
+    return stream(route, [
+      { type: "turn.accepted", sessionId: "A", cwd: "/tmp/新目录", requestId },
+      { method: "item/completed", requestId, params: { threadId: "A", item: reply("已在新目录完成") } },
+      { ...completed, type: "dsh.event", requestId },
+    ]);
+  });
+  await page.locator("#message").fill("继续工作");
+  await page.locator("#message").press("Enter");
+  await page.getByText("已在新目录完成", { exact: true }).waitFor();
+  assert.match(await page.locator("header").innerText(), /新目录/);
+  assert.match(await page.getByRole("navigation").innerText(), /新目录/);
+  await button(page, "会话详情").click();
+  assert.match(await page.getByRole("dialog").innerText(), /新目录[^]*中文项目/);
 });

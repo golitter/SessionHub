@@ -38,24 +38,31 @@ SESSIONHUB_TEST_CODEX_SOCKET=codex go test -count=1 -race -v ./local-proxy/inter
 
 ### 浏览器
 
-在 Linux 上准备 Node.js 20 或更高版本和 Chromium 运行依赖。下列命令将前端测试依赖安装到临时目录，浏览器按 Playwright 的配置缓存。已安装相同版本时可以复用现有依赖。
+在 Linux 上准备 Node.js 24 或以上版本、pnpm 11 和 Chromium 的系统依赖。在仓库根目录执行。已安装锁文件对应的 Chromium 时，可跳过下载浏览器的步骤。
 
 ```sh
 work=$(mktemp -d)
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web exec playwright install chromium
+pnpm --dir web format:check
+pnpm --dir web lint
+pnpm --dir web test
+pnpm --dir web build
 go build -o "$work/sessionhub" ./local-proxy/cmd/sessionhub
-npm install --prefix "$work" --no-save playwright@1.64.0
-"$work/node_modules/.bin/playwright" install chromium
-NODE_PATH="$work/node_modules" node local-proxy/scripts/test-web.cjs "$work/sessionhub"
+pnpm --dir web test:e2e "$work/sessionhub"
+pnpm --dir web test:dev "$work/sessionhub"
 ```
 
-[浏览器脚本](../../local-proxy/scripts/test-web.cjs)从刚编译的程序读取网页资源。回环用例使用代理的登录和项目接口验证刷新、新标签页、退出及两个 `-project` 参数的显示顺序。其他用例按需模拟项目数据、助手响应、邮件登录和网络中断。局域网用例在浏览器内模拟普通 HTTP 来源。测试不会打开用户现有的代理。
+- `build` 先进行 TypeScript 检查，再把静态文件写入 `web/static/dist/`。每次修改前端后都要重新构建并编译 Go 程序，才能通过可执行文件验收新版。
+- [浏览器脚本](../../web/tests/test-web.cjs)在 `test:e2e` 中读取刚编译的程序内嵌的页面、样式和分块脚本。`test:dev` 将 Vite 的 `/api/v1/` 转发给临时代理，复测开发模式的登录、项目选择、慢加载时的输入焦点、示例路由和键盘导航。两种模式都使用回环端口，退出后关闭临时服务。
+- 回环用例使用代理的登录和项目接口验证刷新、新标签页、退出及两个 `-project` 参数的显示顺序。其他用例按需模拟项目数据、助手响应、邮件登录和网络中断。局域网用例在浏览器内模拟普通 HTTP 来源。测试不会打开用户现有的代理。
 
 ## 跨设备验收步骤
 
 ### 准备独立会话和端口
 
 1. 在 Codex 创建可追加消息的测试会话 A 和 B，分别发送 `SESSION-A`、`SESSION-B`，等回复结束。记下两个原生 ID、工作目录和原有轮次数。B 始终用作对照。真实发送可能消耗模型额度。
-2. 在 Linux 的仓库根目录执行下列命令，把 `192.168.1.5` 换成运行代理的电脑的私有 IP。端口 `0` 表示自动选择空闲端口。此例禁用真实发信，现有代理无需停止。Windows 版见 [Windows 验收](../../README.md#windows-验收)。
+2. 先按[浏览器回归步骤](#浏览器)安装前端依赖并构建网页。在 Linux 的仓库根目录执行下列命令，把 `192.168.1.5` 换成运行代理的电脑的私有 IP。端口 `0` 表示自动选择空闲端口。此例禁用真实发信，现有代理无需停止。Windows 版见 [Windows 验收](../../README.md#windows-验收)。
 
    ```sh
    SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve \
@@ -103,9 +110,14 @@ NODE_PATH="$work/node_modules" node local-proxy/scripts/test-web.cjs "$work/sess
 | 双地址与登录 | 两个入口使用同一端口。首次访问显示独立登录页，错误令牌无法读取项目和会话。登录后看到的是代理所在电脑的会话。 |
 | 保持登录 | 主令牌登录有效 7 天，邮件登录有效 1 小时。刷新和重开不延长有效期，主动断开只注销该浏览器在此地址的登录，并清除本地记住的会话 ID。 |
 | 预设项目与新建 | 只允许从已配置的项目中选择。草稿互相独立，选中项目不会创建空会话。C 使用对应的工作目录，两个标记各出现一次。未取得新 ID 就断线时，需先查列表，网页不会自动再建一条。 |
+| 独立前端 | Vite 和打包网页都可以登录并恢复会话。对话组件加载完成前选好项目，输入框出现后即可打字。直接访问 `/#/examples` 无需代理，不发起项目或会话请求。 |
+| 重新登录 | 列表暂时为空，随后出现另一种助手的同 ID 会话时，网页显示新助手的历史，输入框中没有上一助手的草稿。 |
+| DSH 断线重放 | 错误请求 ID 的回执不能清空输入。按原请求 ID 重试成功后，同轮中较早的消息仍然可见，后续轮次能继续同步。 |
 | 列表与草稿 | A、B 草稿互相独立。列表只刷新到第一页且还有后续页时不会误判会话消失。完整列表中已无 A 时，保留草稿并暂停发送和排队。 |
+| 阅读位置 | 在底部时跟随新消息。向上滚动阅读时，即使同步结果先于滚动事件到达，也保留当前位置。等待旧页期间继续滚动，旧页插入后仍可接着读。 |
 | 直接发送 | A 原 ID 不变，只新增一次 `WEB-DIRECT-A` 请求及对应回复。B 的原记录不变。 |
 | Codex 排队 | 用户确认前不入队。确认后只有原客户端处理一次 `WEB-QUEUE-A`，网页显示写回结果，下一条草稿保留。回执异常时不自动补发。 |
+| 排队期间切换会话 | 切回 A 后若历史连续读取失败，网页显示失败提示。跟踪期内读取恢复后，网页清除提示并显示排队结果，下一条草稿仍在。 |
 | 网络中断 | 收到完整的成功结束事件后断线仍保留回复。直接发送结果未知时保留草稿，刷新对话核对历史。排队轮询收到 `401` 后停止，保留下一条草稿。 |
 | 启动邮件 | 一次成功启动只收到一封通知。邮件网址、端口与终端一致，不包含主令牌。有效期内第一次兑换成功，重复兑换或过期返回 `401`。主动注销成功返回 `204`，终端令牌仍可使用。 |
 | 关闭与重启 | 停止后两个旧入口均不可达，重启后旧邮件码、临时令牌和所有浏览器登录均失效。若沿用相同的 `SESSIONHUB_TOKEN`，主令牌仍可用。 |
@@ -114,7 +126,9 @@ NODE_PATH="$work/node_modules" node local-proxy/scripts/test-web.cjs "$work/sess
 
 2026 年 12 月 12 日至 13 日在 Linux 上验证。测试数量以当次版本的输出为准。
 
-- 同时启用 `SESSIONHUB_TEST_CODEX_SOCKET=codex` 和 `SESSIONHUB_TEST_DSH=dsh` 的 Go 竞态检测通过 82 个顶层用例，无跳过。Chromium 通过 76 个浏览器用例，无跳过。覆盖手机和桌面宽度、项目选择、登录恢复、模型只读、历史翻页与回退、断线重放、排队、前台更新、Markdown 及公式。
+- 12 月 13 日在 Linux 使用 Node.js 24.17.0 和 pnpm 11.17.0，从无依赖、无构建产物的目录安装并构建 React 网页。格式检查、ESLint、TypeScript 和 14 个 Vitest 用例通过。
+- 同时启用 `SESSIONHUB_TEST_CODEX_SOCKET` 和 `SESSIONHUB_TEST_DSH` 的 Go 竞态检测通过 85 个顶层用例，无跳过。未构建网页的 Go 程序也能编译，配合 Vite 通过 7 个开发模式浏览器用例。
+- 打包后的 React 网页在 Chromium 通过 91 个用例，无跳过。覆盖手机和桌面宽度、项目选择、登录恢复、模型只读、历史翻页与回退、断线重放、排队、前台更新、Markdown 及公式。另将桌面同步、延迟滚动事件、旧页加载期间滚动、旧页失败和排队结果写回这 5 个用例连续运行 5 轮，均通过。
 - 用独立 Chromium 配置和本机模拟模型分别连接 Codex 和 DSH，验证从空列表新建两条会话，在其中一条追加一次追问。按原生 ID 回读分别有两轮和一轮。重启浏览器直接回到上次打开的会话，未发送的输入为空。退出后刷新回到登录页。
 - 使用 Codex CLI `0.177.3` 的隔离服务和本机模拟模型，在 Chromium 从配置文件指定的项目新建会话，发出 `hi`。同一服务上的观察客户端收到一次 `thread/started`，独立进程未收到通知。观察客户端换用另一组模型和推理强度后续聊，约 8 秒后网页显示新一轮和更新后的模型信息。网页再续聊一次，实际请求沿用新配置，原生历史共 3 轮，模拟模型收到 3 次请求。此结果仅验证协议通知和网页，未验证 Mac 桌面侧栏。
 - 共享模式和错误恢复用例连续 5 次通过。一次模拟模型请求失败后，网页代理可接受下一条主动发送的消息。只有最近一轮确认失败时，才允许在 `systemError` 状态下继续。

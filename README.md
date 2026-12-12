@@ -2,15 +2,21 @@
 
 在浏览器中选择一个已配置的项目，开始新的 Codex 或 DSH 会话。也可以打开本机已有的会话，读完历史后接着聊。回复会写回原会话。
 
-**项目处于原型阶段。** 通过网页、命令行或 HTTP 接口查看和续聊已有的 Codex 会话，也可以试用 [DSH（DeepSeek Harness）接入](#试用本地-dsh-代理)。网页默认仅限本机，可按需开启[局域网访问](#在可信局域网中访问)。源码位于 [`local-proxy/`](local-proxy/)。Claude Code 和自动路由仍在[规划中](docs/TODOs.md)。
+**项目处于原型阶段。** 通过网页、命令行或 HTTP 接口查看和续聊已有的 Codex 会话，也可以试用 [DSH（DeepSeek Harness）接入](#试用本地-dsh-代理)。网页默认仅限本机，可按需开启[局域网访问](#在可信局域网中访问)。[React 前端](web/)与 [Go 本机代理](local-proxy/)位于同级目录。统一管理多台代理的后端、Claude Code 和自动路由仍在[规划中](docs/TODOs.md)。
 
 ## 在浏览器中续聊
 
-[网页](local-proxy/internal/httpapi/web/)随 Go 程序一起打包，无需单独安装前端依赖。在仓库根目录用 Go 1.22 或以上版本启动代理。下面的命令允许在当前仓库新建会话。已配置[启动邮件](#启动时发送登录邮件)时，这条命令也会尝试发信。临时测试可设置环境变量 `SESSIONHUB_MAIL_CONFIG=off`。
+如果已有打包了网页的可执行文件，在项目目录运行 `sessionhub serve -project .` 即可，网页运行时无需 Node.js。已配置[启动邮件](#启动时发送登录邮件)时，启动代理会尝试发信。临时测试可设置环境变量 `SESSIONHUB_MAIL_CONFIG=off`。
+
+从源码运行需要 Go 1.22 或以上版本、Node.js 24 或以上版本和 pnpm 11。在仓库根目录先构建网页，再启动代理。下面的命令允许在当前仓库新建会话。
 
 ```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
 go run ./local-proxy/cmd/sessionhub serve -project .
 ```
+
+Go 编译时会嵌入 `web/static/dist/` 下的产物。修改前端后需重新构建网页并重新编译或运行 Go 程序。未构建网页时，首页会提示构建步骤，命令行和 HTTP 接口仍可用。开发时也可[单独启动前端](#单独开发网页)。
 
 1. 在同一台电脑上打开 [SessionHub](http://127.0.0.1:3210/)。首次打开会看到独立登录页。点“浏览示例”可预览只读对话，点“返回登录”回到登录页。默认使用 Codex，首次读取会话时才会调用 `codex`。使用 DSH 时，在启动命令末尾加 `-agent dsh`，代理会先启动 DSH Web Host。若对应的 CLI 不在 `PATH` 上，用 `-codex` 或 `-dsh` 指定程序路径。
 2. 复制终端中 `SessionHub bearer token` 后面的值，粘贴到登录页的“访问令牌或邮件登录码”框，点击“连接本机”。设置了非空的 `SESSIONHUB_TOKEN` 时，终端不会打印令牌，请输入自己设置的值。也可以输入本次启动邮件中的一次性登录码。
@@ -21,7 +27,7 @@ go run ./local-proxy/cmd/sessionhub serve -project .
 
 打开 Codex 会话后，输入框左下角显示模型和推理强度。点右上角“会话详情”可查看完整标识和供应商。信息来自 Codex 当前或最近保存的会话配置，未返回的值显示为未知。新建会话要等到发送首条消息才有配置。网页只读展示，发送时沿用 Codex 设置。
 
-助手回复支持常用 Markdown 标题、加粗、列表、引用、表格、行内代码和代码块。宽表格可横向滚动。公式使用随代理打包的 [Temml](local-proxy/internal/httpapi/web/temml.min.js) 在本机生成 MathML，支持 `$…$`、`$$…$$`、`\(…\)` 和 `\[…\]`。外链和 HTML 保留原文，不加载外部图片。超长或无法识别的内容会退回文本显示。点“复制回复”可复制原始 Markdown。
+助手回复支持常用 Markdown 标题、加粗、列表、引用、表格、行内代码和代码块。宽表格可横向滚动。公式使用随代理打包的 [Temml](web/src/features/chat/Equation.tsx) 在本机生成 MathML，支持 `$…$`、`$$…$$`、`\(…\)` 和 `\[…\]`。外链和 HTML 保留原文，不加载外部图片。超长或无法识别的内容会退回文本显示。点“复制回复”可复制原始 Markdown。
 
 ### 配置可新建会话的项目
 
@@ -93,7 +99,7 @@ go run ./local-proxy/cmd/sessionhub serve -project . \
 
 **HTTP 会明文传输登录凭据和会话内容。** 只在可信的局域网中开启此模式。持有令牌的设备可以读取会话并发送消息。
 
-在代理电脑的仓库根目录运行以下命令，将 `192.168.1.5` 换成这台电脑的局域网私有 IP。默认端口被占用时，可在命令末尾加 `-listen 127.0.0.1:0` 使用空闲端口。若只想临时测试，可设置 `SESSIONHUB_MAIL_CONFIG=off` 关闭启动邮件。
+在代理电脑上按[源码启动步骤](#在浏览器中续聊)构建网页，然后在仓库根目录运行以下命令。将 `192.168.1.5` 换成这台电脑的局域网私有 IP。默认端口被占用时，可在命令末尾加 `-listen 127.0.0.1:0` 使用空闲端口。若只想临时测试，可设置 `SESSIONHUB_MAIL_CONFIG=off` 关闭启动邮件。
 
 ```sh
 go run ./local-proxy/cmd/sessionhub serve -lan 192.168.1.5 -project .
@@ -168,7 +174,7 @@ go run ./local-proxy/cmd/sessionhub serve -project .
 go run ./local-proxy/cmd/sessionhub serve -agent dsh -listen 127.0.0.1:3211 -project .
 ```
 
-分别打开 [Codex 网页](http://127.0.0.1:3210/) 和 [DSH 网页](http://127.0.0.1:3211/)，使用对应进程的令牌。默认主令牌每次启动时随机生成并输出到标准错误。启动前设置非空的 `SESSIONHUB_TOKEN` 可以固定主令牌，值不能包含空格、制表符或换行。即使主令牌固定，重启代理也会使之前的浏览器登录失效。
+已[构建网页](#在浏览器中续聊)时，分别打开 [Codex 网页](http://127.0.0.1:3210/) 和 [DSH 网页](http://127.0.0.1:3211/)，使用对应进程的令牌。默认主令牌每次启动时随机生成并输出到标准错误。启动前设置非空的 `SESSIONHUB_TOKEN` 可以固定主令牌，值不能包含空格、制表符或换行。即使主令牌固定，重启代理也会使之前的浏览器登录失效。
 
 | 方法 | 路径 | 输入与输出 |
 | --- | --- | --- |
@@ -186,15 +192,35 @@ go run ./local-proxy/cmd/sessionhub serve -agent dsh -listen 127.0.0.1:3211 -pro
 
 非网页客户端访问项目和会话接口时使用 `Authorization: Bearer TOKEN`，可传主令牌或兑换的临时令牌。网页使用同源请求，浏览器登录和后续 Cookie 请求都带 `X-SessionHub: web`。发送消息时使用 `Content-Type: application/json`。收到 `turn.accepted` 后继续读取事件，按 `turn/completed` 中的状态或 `turn.error` 判断结果。字段、示例、状态码和重试条件见[会话 HTTP 接口](docs/reference/session-api.md)。
 
+## 单独开发网页
+
+前端使用 React、TypeScript 和 Vite。目录分工与请求流程见[网页与本机代理](docs/implementation-details/web-client.md)。首次开发时在仓库根目录运行 `pnpm --dir web install --frozen-lockfile`。运行 `pnpm --dir web dev` 后，打开 Vite 输出的网址，默认是 [127.0.0.1:5173](http://127.0.0.1:5173/)。可直接打开 [只读示例](http://127.0.0.1:5173/#/examples) 预览布局，示例页无需启动代理。
+
+需要连接真实会话时，在另一个终端的仓库根目录启动本机代理。以下 Linux 和 macOS 示例使用独立端口并临时关闭启动邮件。
+
+```sh
+SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -listen 127.0.0.1:3213 -project .
+```
+
+打开 Vite 首页，用这个代理的令牌登录。[Vite 配置](web/vite.config.ts)把同源的 `/api/v1/` 请求转给 `127.0.0.1:3213`。如果代理改用其他端口，例如 3220，重启前端时运行 `SESSIONHUB_DEV_PORT=3220 pnpm --dir web dev`。开发服务器默认只监听回环地址。手机访问请使用[打包后的局域网入口](#在可信局域网中访问)。
+
 ## 网页回归测试
 
-在仓库根目录运行 `go test -count=1 ./...`，可检查内嵌页面、双地址监听、模拟启动邮件、登录与排队。安装 Node.js 和 Playwright 后，还可以用[浏览器脚本](local-proxy/scripts/test-web.cjs)检查手机与桌面布局、保持登录、选择项目、新建会话、历史分页、草稿、排队及断线重试。
+在仓库根目录运行 `go test -count=1 ./...` 检查静态资源路由、双地址监听、模拟启动邮件、登录与排队。安装前端依赖后，运行 `pnpm --dir web test` 检查流式解析、历史合并和 Markdown 渲染。[浏览器脚本](web/tests/test-web.cjs)可分别检查编译后的网页和 Vite 开发模式，覆盖手机与桌面布局、保持登录、项目选择、新建会话、历史分页、草稿、排队及断线重试。
 
 [网页与局域网验收](docs/testing/web-session-roundtrip.md)提供可复跑命令、独立测试端口、跨设备操作和实测记录。自动回归使用临时服务，关闭或模拟真实发信。
 
 ## Windows 验收
 
-在 Windows 上从仓库根目录运行 `go build -o sessionhub.exe ./local-proxy/cmd/sessionhub` 打包。DSH 的独立测试使用临时会话，步骤见 [DSH 续聊实验](docs/testing/dsh-session-roundtrip.md#自动回归测试)。
+在 Windows 上从仓库根目录运行以下命令，生成带网页的 `sessionhub.exe`。
+
+```powershell
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+go build -o sessionhub.exe ./local-proxy/cmd/sessionhub
+```
+
+DSH 的独立测试使用临时会话，步骤见 [DSH 续聊实验](docs/testing/dsh-session-roundtrip.md#自动回归测试)。
 
 在 Linux 和 Wine 11 中已验证 Codex CLI `0.177.3` 的原会话读写。Wine 测试使用 Windows x64 版代理和 Codex、独立的 `CODEX_HOME` 与本机模拟模型。为避开 Wine 首次创建安装 ID 时的文件锁错误，测试预先写入了临时安装 ID。验收脚本由 Linux PowerShell 7 驱动。Windows 真机、真实账号和网页远程访问仍待验收。
 

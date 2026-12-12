@@ -4,9 +4,9 @@
 
 ## 登录与连接
 
-网页首页和静态资源可直接打开。未登录时显示登录页，可主动选择浏览只读示例。项目和会话数据均需登录。凭据不放在 URL 中。代理使用 HTTP，局域网访问仅适用于可信网络。
+[网页入口](../../web/embed.go)与 [API 处理器](../../local-proxy/internal/httpapi/handler.go)在[启动时](../../local-proxy/cmd/sessionhub/main.go)组合。构建网页后，`GET /` 和 `GET /web/` 返回同一入口，`/web/` 下的静态文件可直接读取。开发时可用 [Vite 转发同源请求](../../README.md#单独开发网页)。未登录时显示登录页，可主动选择浏览只读示例。项目和会话数据均需登录。凭据不放在 URL 中。代理使用 HTTP，局域网访问仅适用于可信网络。
 
-内嵌网页向同一来源的 `/browser-session` 和后续业务请求添加 `X-SessionHub: web`。若请求带有 `Origin`，它必须与代理来源一致。若带有 `Sec-Fetch-Site`，值必须为 `same-origin`。浏览器通过 Cookie 恢复登录。其他客户端可直接在项目和会话请求头传 `Authorization: Bearer TOKEN`，其中 `TOKEN` 为主令牌或通过 `/mail-login` 换取的临时令牌。显式传入无效 Bearer 时，即使已有 Cookie 也返回 `401`。
+网页向同一来源的 `/browser-session` 和后续业务请求添加 `X-SessionHub: web`。若请求带有 `Origin`，它必须与代理来源一致。若带有 `Sec-Fetch-Site`，值必须为 `same-origin`。浏览器通过 Cookie 恢复登录。其他客户端可直接在项目和会话请求头传 `Authorization: Bearer TOKEN`，其中 `TOKEN` 为主令牌或通过 `/mail-login` 换取的临时令牌。显式传入无效 Bearer 时，即使已有 Cookie 也返回 `401`。
 
 | 方法与路径 | 请求 | 成功结果 |
 | --- | --- | --- |
@@ -195,6 +195,9 @@ Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[�
 
 代理写 JSON 响应或单条流事件时设置 15 秒写入期限。单次 Codex RPC 或 DSH Host HTTP 请求限时 30 秒。两个助手的直接发送总期限均为 5 分钟。
 
-内嵌网页首次连接时，确认或恢复登录、获取项目和会话列表、定位上次会话共用 60 秒。其中定位后续分页最多使用 12 秒，失败时可以先使用首页。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页先核对最近 3 轮，必要时按游标补读到上次可见的位置。更早的记录可以手动翻页核对。停止跟踪不会撤回已提交的消息。
+网页首次连接时，确认或恢复登录、获取项目和会话列表、定位上次会话共用 60 秒。其中定位后续分页最多使用 12 秒，失败时可以先使用首页。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页先核对最近 3 轮，必要时按游标补读到上次可见的位置。更早的记录可以手动翻页核对。停止跟踪不会撤回已提交的消息。
 
-共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，其中列表请求最多占 8 秒。失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。相关实现见[前台同步](../../local-proxy/internal/httpapi/web/sync.js)和 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。
+共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，其中列表请求最多占 8 秒。失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。
+
+- 网页实现见[请求与缓存](../../web/src/api/client.ts)、[流式事件](../../web/src/api/stream.ts)、[前台同步](../../web/src/features/sessions/sync.ts)和[工作区与排队跟踪](../../web/src/stores/workspace.ts)。
+- 代理实现见[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)和 [DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)。
