@@ -1,6 +1,6 @@
 # SessionHub 会话 HTTP 接口
 
-基础路径为 `/api/v1`。每个代理进程只服务一个助手，默认使用 Codex。不同进程的会话、登录码和排队确认各自独立。启动方法见 [README](../../README.md#启动本地-http-接口)。
+基础路径为 `/api/v1`，例如下表中的 `POST /mail-login` 对应 `POST /api/v1/mail-login`。每个代理进程只服务一个助手，默认使用 Codex。连接到同一助手和数据目录的多个进程可能看到同一批原生会话。登录码、临时令牌、排队确认和代理的并发写入限制按进程管理。启动方法见 [README](../../README.md#启动本地-http-接口)。
 
 ## 登录与连接
 
@@ -11,7 +11,7 @@
 | `POST /mail-login` | 用邮件登录码作为 Bearer 值，无需正文 | HTTP `200`，JSON 的 `token` 字段是临时令牌 |
 | `DELETE /mail-login` | 用上一步的临时令牌作为 Bearer 值 | HTTP `204`，无正文，临时登录失效 |
 
-登录码从启动起 10 分钟内只能用一次，临时令牌自兑换起有效 1 小时。未启用邮件、登录码无效、过期或已使用时，用该码兑换会返回 `401`。凭据只用于本次代理进程。详情见[启动邮件配置](../../local-proxy/docs/startup-mail.md)。
+邮件登录码只能用于兑换，不能直接读取会话。从代理启动起 10 分钟内可兑换一次，临时令牌自兑换起有效 1 小时。未启用邮件、登录码无效、过期或已使用时，用该码兑换会返回 `401`。退出代理会使旧登录码和临时令牌失效。默认主令牌每次启动时重新生成。显式设置的 `SESSIONHUB_TOKEN` 在配置不变时仍可使用。详情见[启动邮件配置](../../local-proxy/docs/startup-mail.md)。
 
 ## 列表与历史
 
@@ -20,7 +20,13 @@
 | `GET /sessions` | 可选 `cwd`、`limit`、`cursor` | `sessions`、`nextCursor` |
 | `GET /sessions/{id}/history` | 可选 `limit`、`cursor` | `sessionId`、`turns`、`nextCursor` |
 
-从列表取原生 `id`，编码为一个 URL 路径段。不要用标题或目录作 ID。`cwd` 按代理所在电脑的工作目录筛选，建议使用绝对路径。`limit` 默认为 25，必须是正整数。翻页时保持筛选条件不变，将上页的 `nextCursor` 原样作为查询参数值进行 URL 编码。返回 `null` 表示已到末页。
+从列表取原生 `id`，编码为一个 URL 路径段。不要用标题或目录作 ID。以下参数只适用于上表对应的接口。
+
+| 参数 | 取值与行为 |
+| --- | --- |
+| `cwd` | 省略时不按目录筛选。相对路径按代理进程的工作目录解析，远程调用建议传代理电脑上的绝对路径。 |
+| `limit` | 省略或为空时默认 25。HTTP 层接受 1 至 2147483647 的十进制整数。列表按会话计数，历史按轮次计数。 |
+| `cursor` | 首页省略。翻页时保留原筛选条件，将同一接口上页的 `nextCursor` 原样作为查询参数值进行 URL 编码。返回 `null` 表示已到末页。列表和历史的游标不可混用。 |
 
 列表项格式如下。时间戳 `updatedAt` 的单位是秒。DSH 切换工作目录后，`cwd` 是当前目录，`originalCwd` 表示不同的创建目录。
 
@@ -41,11 +47,33 @@
 }
 ```
 
-`turns` 从新到旧排列，每轮内的 `items` 按原顺序排列。按时间正序展示时，只需反转轮次，较早的分页放在已有内容前面。Codex 返回原始轮次，DSH 将文本整理为 `userMessage` 和 `agentMessage`，省略工具、系统提示和附件。客户端应核对返回的 `sessionId`。
+`turns` 从新到旧排列，每轮内的 `items` 按原顺序排列。按时间正序展示时，只需反转轮次，较早的分页放在已有内容前面。客户端应核对返回的 `sessionId`。
+
+- Codex 返回原始轮次。列表请求限定来源为 `cli`、`vscode`、`exec` 和 `appServer`，以更新时间排序。
+- DSH 列表由代理按当前目录筛选后分页。历史由代理跨事件页拼成轮次，只保留用户和助手的文本。用户消息的 `requestId` 来自 DSH 记录，可用于核对重试。分支继承的父会话消息可以阅读，但不能作为本分支的发送回执。
+
+例如，`GET /api/v1/sessions/session-a/history?limit=1` 可以返回下面这页 DSH 历史。
+
+```json
+{
+  "sessionId": "session-a",
+  "turns": [
+    {
+      "id": "dsh-5",
+      "status": "completed",
+      "items": [
+        {"type":"userMessage","requestId":"followup-001","content":[{"type":"text","text":"继续检查分页测试"}]},
+        {"type":"agentMessage","text":"检查完成"}
+      ]
+    }
+  ],
+  "nextCursor": null
+}
+```
 
 ## 直接发送
 
-`POST /sessions/{id}/messages` 要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，`text` 不能全是空白。以下请求会向原会话追加消息，可能消耗模型额度。
+`POST /sessions/{id}/messages` 和下文的 `POST /sessions/{id}/queue` 均要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，只接受 `text` 和 `requestId` 两个字段。`text` 必填，不能全是空白。以下直接发送请求会向原会话追加消息，可能消耗模型额度。
 
 ```json
 {"text":"继续检查分页测试"}
@@ -57,27 +85,29 @@ DSH 可额外提供 `requestId`，建议在发送前为每条新消息生成一�
 {"text":"继续检查分页测试","requestId":"followup-001"}
 ```
 
-代理开始返回事件时，HTTP 状态为 `200`，类型为 `application/x-ndjson`。按换行解析 JSON，网络数据块可能从一个字符或一行中间分开。下例省略了非必要字段。
+代理开始返回事件时，HTTP 状态为 `200`，类型为 `application/x-ndjson`。按换行解析 JSON，网络数据块可能从一个字符或一行中间分开。下例展示 DSH 成功回复的事件序列。
 
 ```jsonl
 {"type":"turn.accepted","sessionId":"session-a","requestId":"followup-001","cwd":"/work/demo/src"}
-{"type":"dsh.event","method":"item/completed","params":{"threadId":"session-a","turnId":"dsh-5","item":{"type":"agentMessage","text":"检查完成"}}}
-{"type":"dsh.event","method":"turn/completed","params":{"threadId":"session-a","turn":{"id":"dsh-5","status":"completed"}}}
+{"type":"dsh.event","sessionId":"session-a","turnId":"dsh-5","requestId":"followup-001","method":"item/completed","params":{"threadId":"session-a","turnId":"dsh-5","item":{"type":"agentMessage","text":"检查完成"}}}
+{"type":"dsh.event","sessionId":"session-a","turnId":"dsh-5","requestId":"followup-001","method":"turn/completed","params":{"threadId":"session-a","turn":{"id":"dsh-5","status":"completed"}}}
 ```
 
 | 信号 | 客户端处理 |
 | --- | --- |
-| `type=turn.accepted` | 记录原会话 ID、目录以及可用的请求 ID 或轮次 ID，继续等待。 |
+| `type=turn.accepted` | 记录 `sessionId` 和可用的 `cwd`。Codex 此时返回 `turnId`，DSH 返回 `requestId`。重放已结束的 DSH 请求也会先收到此事件。 |
 | `method=item/agentMessage/delta` | 将 Codex 的 `params.delta` 追加到当前回复片段。 |
 | `method=item/completed` | 对 `agentMessage` 使用完整正文替换同一项的增量，避免重复显示。DSH 按完整消息返回。 |
 | `method=turn/completed` | 核对目标轮次和 `params.turn.status`。只有 `completed` 表示本轮成功结束。 |
 | `type=turn.error` | 读取 `message`，结合可用的 `requestId`、`turnId` 和 `errorCode` 判断下一步。 |
 
-收到完整的结束事件后，即使连接在响应收尾时断开，也应以该事件为准。若没有结束事件，先查询历史。自动重发可能导致原会话重复写入。
+Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `params` 内。失败的 Codex 轮次也可能以 `turn/completed` 结束，此时检查 `params.turn.status` 和 `params.turn.error`。DSH 在确认轮次已失败、中止或没有文字回复时以 `turn.error` 结束。
+
+收到完整的结束事件后，即使连接在响应收尾时断开，也应以该事件为准。若没有结束事件，先查询历史。Codex 直接发送不按请求 ID 去重，自动重发可能导致原会话重复写入。
 
 ## Codex 占用与排队
 
-仅当恢复目标会话时明确报告另一端持有写入权，`/messages` 才会返回带 `code=active_writer` 的 HTTP `409`。下例的确认值只作示意。
+仅当 Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方时，`/messages` 才会返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
 
 ```json
 {"code":"active_writer","error":"…","requestId":"confirmation-a"}
@@ -90,15 +120,15 @@ DSH 可额外提供 `requestId`，建议在发送前为每条新消息生成一�
    {"text":"继续检查分页测试","requestId":"confirmation-a"}
    ```
 
-3. HTTP `202` 表示已入队。核对 `sessionId` 和 `requestId`，并保留 `queueId`。实际执行由原客户端负责。
+3. 代理要求 Codex 回执包含非空的队列项 ID，客户端消息 ID 与确认值一致，且输入只有一段与原文相同的文本。核对成功后返回 HTTP `202`，表示已入队。调用方应检查 `sessionId` 和 `requestId`，并保留 `queueId`。实际执行由原客户端负责。
 
    ```json
    {"sessionId":"session-a","requestId":"confirmation-a","queueId":"queue-a"}
    ```
 
-4. 查原会话历史，用用户消息的 `clientId` 与上面的 `requestId` 对应，同时核对原文，再检查匹配轮次是否完成。`queueId` 只标识队列项。单凭正文相同无法判断是否送达。
+4. 查原会话历史，用用户消息的 `clientId` 与上面的 `requestId` 对应，同时核对原文，再检查匹配轮次是否完成。`queueId` 只标识队列项。单凭正文相同无法判断是否送达。若历史暂时显示 `interrupted`，同时没有 `completedAt` 和 `error`，网页仍会等待原客户端写入结束记录。
 
-每个会话最多保留一个确认，有效期 5 分钟，仅绑定本次原文。新的直接发送会取代旧确认，代理重启也会清空确认。代理在调用 Codex 前消耗有效确认。响应丢失、超时或回执与输入不符时，请在原客户端核对，勿自动补发。
+每个会话最多保留一个确认，自代理生成起有效 5 分钟，绑定本次原文。新的直接发送会取代旧确认，代理重启也会清空确认。代理在调用 Codex 前消耗有效确认。响应丢失、超时或回执与输入不符时，请在原客户端核对，勿自动补发。
 
 ## DSH 重试与失败
 
@@ -106,10 +136,12 @@ DSH 可额外提供 `requestId`，建议在发送前为每条新消息生成一�
 | --- | --- |
 | 断线、没有结束事件或 `turn.error` 缺少 `turnId` | 先查历史。结果未知时使用同一个会话 ID、`requestId` 和原文重试。已结束的请求会重放原结果。 |
 | `turn.error` 有 `turnId` | 原轮次已结束，可能失败、中止或没有文字回复。核对后如需新一轮，换用新的请求 ID。 |
-| `AUTH`、`INVALID_REQUEST`、`input-required` | 分别核对 DSH 模型凭据、输入与模型设置，或回到 DSH 回答问题和处理审批。 |
-| `session/writer-held` | 等持有原会话的 DSH 进程释放写入权，再用原请求重试。需要切回桌面端时，先停止持有会话的测试代理。 |
+| `turn.error` 的 `errorCode` 为 `AUTH` 或 `INVALID_REQUEST` | 分别核对 DSH 模型凭据，或输入与模型设置。模型返回的错误不改变已开始的 HTTP 事件流状态码。 |
+| `turn.error` 的 `message` 包含 `input-required` | DSH 正等待回答或审批。先到 DSH 处理，再核对原请求。这类事件没有已结束的 `turnId`。 |
+| HTTP `409`，`error` 包含 `session/writer-held` | 等持有原会话的 DSH 进程释放写入权，再用原请求重试。需要切回桌面端时，先停止持有会话的测试代理。 |
+| HTTP `400`，提示 `requestId already belongs to a different message` | 历史中已找到同 ID 的不同正文。重试请恢复原文，新提问请换 ID。 |
 
-同一代理同一会话同时只允许一次写入，回环和局域网入口共享此限制。DSH 可以在另一个请求进行时取回已完成的旧结果。Host 意外退出会使代理取消未完成请求并停止监听。重启后先核对历史。
+同一代理同一会话同时只允许一次写入，回环和局域网入口共享此限制。DSH 可以在另一个请求进行时按 ID 和原文取回已结束的旧结果。HTTP 客户端断线后，代理启动的 DSH Web Host 仍可能继续处理已接受的消息。若 Host 意外退出，代理会取消未完成请求并停止监听。重启后先核对历史。
 
 ## 常见状态码与等待时间
 
@@ -119,11 +151,13 @@ DSH 可额外提供 `requestId`，建议在发送前为每条新消息生成一�
 | --- | --- |
 | `400` / `415` | 参数、正文、分页或请求 ID 无效，或未使用 JSON 媒体类型。 |
 | `401` / `403` | 凭据无效或过期，或连接来源不符合局域网入口限制。 |
-| `404` | 路由不存在，或助手明确报告找不到会话。 |
+| `404` | 路由不存在，或 DSH 返回会话不存在。Codex 原生调用的未知会话错误通常按 `502` 返回。 |
 | `409` | 会话忙、写入权被占用、排队确认不匹配、过期或已使用。 |
 | `501` | 助手或当前 Codex 版本没有提供所需的排队接口。 |
 | `502` / `504` | 助手调用失败、回执异常或等待超时。 |
 
-代理对单次 HTTP 写入设置 15 秒期限。两个助手为直接发送设置 5 分钟期限。内嵌网页等待列表或历史最多 60 秒，等待直接发送最多 5 分 30 秒，等待排队回执最多 30 秒。排队后的自动核对从点击确认起计时两分钟。停止跟踪不会撤回已提交的消息。
+代理写 JSON 响应或单条流事件时设置 15 秒写入期限。单次 Codex RPC 或 DSH Host HTTP 请求限时 30 秒。两个助手的直接发送总期限均为 5 分钟。
 
-相关实现见 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)和 [DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)。
+内嵌网页首次连接时，登录码兑换和列表首页共用 60 秒。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页自动核对最近 3 轮，必要时可手动翻页。停止跟踪不会撤回已提交的消息。
+
+相关实现见 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。
