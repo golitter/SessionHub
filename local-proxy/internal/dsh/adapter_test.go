@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"sessionhub/local-proxy/internal/httpapi"
 	"sessionhub/local-proxy/internal/session"
 )
 
@@ -59,7 +62,7 @@ func adapterFor(t *testing.T, steps ...rpcStep) *Adapter {
 			t.Fatalf("%s got %s, want %s", step.method, arg, step.arg)
 		}
 		result := `{"ok":true,"value":` + step.value + `}`
-		if strings.HasPrefix(step.value, "session/") {
+		if strings.HasPrefix(step.value, "session/") || strings.HasPrefix(step.value, "subagent/") {
 			result = `{"ok":false,"error":{"code":"` + step.value + `","message":"failed"}}`
 		}
 		data := fmt.Sprintf(`{"rpcId":%q,"result":%s}`, rpc.ID, result)
@@ -155,6 +158,52 @@ func TestMissingCurrentDirectoryDoesNotSubmitInOriginal(t *testing.T) {
 	}
 }
 
+func TestOldFormatRequiresNativeMigration(t *testing.T) {
+	old := rpcStep{"session/list", "{}", `{"items":[{"sessionId":"a","formatStatus":"migration-required","projections":{"kind":"cached"}}]}`}
+	a := adapterFor(t, old, old)
+	page, err := a.ListSessions(context.Background(), "", session.PageOptions{})
+	if err != nil || len(page.Sessions) != 1 {
+		t.Fatalf("list: %+v %v", page, err)
+	}
+	data, _ := json.Marshal(page.Sessions[0])
+	if !strings.Contains(string(data), `"requiresMigration":true`) {
+		t.Errorf("migration status omitted: %s", data)
+	}
+	if _, err := a.workingDirectory(context.Background(), "a"); !errors.Is(err, session.ErrInvalid) {
+		t.Errorf("expected native migration hint, got %v", err)
+	}
+}
+
+func TestListOnlyReportsLastUsedModelSelection(t *testing.T) {
+	a := adapterFor(t, rpcStep{"session/list", "{}", `{"items":[
+		{"sessionId":"a","projections":{"kind":"sequenced","asOfSeq":42,"values":{"modelSelection":{
+			"lastUsed":{"provider":"deepseek-official","model":"deepseek-flash","reasoningEffort":"high"},
+			"next":{"provider":"another","model":"future-model","reasoningEffort":"low"}
+		}}}},
+		{"sessionId":"b","projections":{"kind":"cached","asOfSeq":900,"values":{"modelSelection":{
+			"lastUsed":{"provider":"custom","model":"another-model"},
+			"next":{"provider":"custom","model":"another-model","reasoningEffort":"medium"}
+		}}}},
+		{"sessionId":"c","projections":{"kind":"sequenced","values":{"modelSelection":{
+			"lastUsed":null,"next":{"provider":"another","model":"future-model","reasoningEffort":"low"}
+		}}}}
+	]}`})
+	page, err := a.ListSessions(context.Background(), "", session.PageOptions{})
+	if err != nil || len(page.Sessions) != 3 {
+		t.Fatalf("list: %+v %v", page, err)
+	}
+	want := [][3]string{{"deepseek-official", "deepseek-flash", "high"}, {"custom", "another-model", ""}, {}}
+	for i, s := range page.Sessions {
+		raw, _ := json.Marshal(s)
+		if i == 0 && !strings.Contains(string(raw), `"modelSeq":42`) || i != 0 && strings.Contains(string(raw), "modelSeq") {
+			t.Errorf("only a sequenced model has a comparable position: %s", raw)
+		}
+		if got := [3]string{s.ModelProvider, s.Model, s.ReasoningEffort}; got != want[i] {
+			t.Errorf("session %s model selection: got %q, want %q", s.ID, got, want[i])
+		}
+	}
+}
+
 func TestListFiltersBeforePagination(t *testing.T) {
 	cwd := filepath.Join(t.TempDir(), "中文 workspace")
 	a := adapterFor(t, listed(cwd), listed(cwd))
@@ -181,6 +230,62 @@ const reply = `{"event":{"seq":8,"type":"assistant/message","data":{"message":{"
 
 func events(records string) rpcStep {
 	return rpcStep{"session/events", `"sessionId":"a"`, `{"records":[` + records + `],"hasMore":false}`}
+}
+
+func getHistory(t *testing.T, a *Adapter, id, query string) map[string]json.RawMessage {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/api/v1/sessions/"+id+"/history"+query, nil)
+	req.Header.Set("Authorization", "Bearer sessionhub-test")
+	res := httptest.NewRecorder()
+	httpapi.NewHandler(a, "sessionhub-test").ServeHTTP(res, req)
+	var page map[string]json.RawMessage
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil {
+		t.Fatalf("history: %d %s", res.Code, res.Body.String())
+	}
+	return page
+}
+
+func TestHistoryLooksUpLastUsedModelOnlyForOpenedSession(t *testing.T) {
+	projection := rpcStep{"session/projections", `"sessionId":"a"`, `{"kind":"sequenced","asOfSeq":43,"values":{"modelSelection":{
+		"lastUsed":{"provider":"custom","model":"current","reasoningEffort":"high"},
+		"next":{"provider":"other","model":"future","reasoningEffort":"low"}
+	}}}`}
+	a := adapterFor(t, events(older), projection)
+	page := getHistory(t, a, "a", "")
+	if string(page["modelSeq"]) != "43" || string(page["model"]) != `"current"` || string(page["modelProvider"]) != `"custom"` ||
+		string(page["reasoningEffort"]) != `"high"` || !strings.Contains(string(page["turns"]), "之前的回答") {
+		t.Fatalf("incorrect history metadata: %s", page)
+	}
+	for _, query := range []string{"?view=messages&limit=3", "?cursor=5"} {
+		page := getHistory(t, adapterFor(t, events(older)), "a", query)
+		if page["model"] != nil || !strings.Contains(string(page["turns"]), "之前的回答") {
+			t.Errorf("unexpected %s response: %s", query, page)
+		}
+	}
+	if page := getHistory(t, adapterFor(t, events("")), "a", ""); string(page["turns"]) != "[]" {
+		t.Errorf("unexpected empty page: %s", page)
+	}
+}
+
+func TestHistorySurvivesModelLookupTimeout(t *testing.T) {
+	a := adapterFor(t, events(older))
+	transport := a.client.Transport
+	lookup := false
+	a.client.Transport = hostTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/session/projections" {
+			return transport.RoundTrip(req)
+		}
+		lookup = true
+		if deadline, ok := req.Context().Deadline(); !ok || time.Until(deadline) > 2*time.Second {
+			t.Fatal("model lookup should have its own short deadline")
+		}
+		return nil, context.DeadlineExceeded
+	})
+	page := getHistory(t, a, "a", "")
+	if !lookup || page["model"] != nil || page["modelProvider"] != nil || page["reasoningEffort"] != nil ||
+		!strings.Contains(string(page["turns"]), "之前的回答") {
+		t.Fatalf("missing fallback for unavailable model metadata: %s", page)
+	}
 }
 
 func TestHistoryReassemblesTurnsAcrossHostPages(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"sessionhub/local-proxy/internal/session"
 )
@@ -58,16 +59,28 @@ type turn struct {
 	start     int64
 }
 
+func (parents *subagentParents) historyAddress(id string) map[string]string {
+	if parents != nil {
+		if parent, child := (*parents)[id]; child {
+			if parent == "" {
+				return nil
+			}
+			return map[string]string{
+				"kind": "subagent", "parentSessionId": parent, "childSessionId": id, "mode": "unknown",
+			}
+		}
+	}
+	return map[string]string{"kind": "session", "sessionId": id}
+}
+
 // Walk newest first, retaining an unfinished turn across Host pages. DSH
 // pages count messages (including injected context), not conversation turns.
 func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInherited bool, visit func(turn) bool) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("%w: the session ID is required", session.ErrInvalid)
 	}
-	request := map[string]any{
-		"address":     map[string]string{"kind": "session", "sessionId": id},
-		"maxMessages": 50,
-	}
+	address := a.parents.Load().historyAddress(id)
+	request := map[string]any{"address": address, "maxMessages": 50}
 	var before int64
 	if cursor != "" {
 		seq, err := strconv.ParseInt(cursor, 10, 64)
@@ -78,6 +91,9 @@ func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInher
 	}
 	var current turn
 	for {
+		if address == nil {
+			return session.ErrSubagentUnavailable
+		}
 		if before > 0 {
 			request["beforeSeq"] = before
 		}
@@ -86,7 +102,21 @@ func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInher
 			HasMore bool     `json:"hasMore"`
 		}
 		if err := a.call(ctx, "session/events", request, &page); err != nil {
-			return err
+			// CLI history can run before any list request. Retry this read
+			// only when DSH itself confirms the child and its direct parent.
+			if !includeInherited || address["kind"] != "session" || !errors.Is(err, session.ErrBusy) {
+				return err
+			}
+			_, parents, listErr := a.summaries(ctx)
+			if listErr != nil {
+				return err
+			}
+			address = parents.historyAddress(id)
+			if address["kind"] == "session" {
+				return err
+			}
+			request["address"] = address
+			continue
 		}
 		if page.Records == nil {
 			return errors.New("DSH omitted history records")
@@ -190,5 +220,20 @@ func (a *Adapter) ReadSessionHistory(ctx context.Context, id string, page sessio
 		last = t.start
 		return true
 	})
-	return result, errors.Join(err, encodeErr)
+	if err = errors.Join(err, encodeErr); err != nil || !page.IncludeModel || len(result.Turns) == 0 {
+		return result, err
+	}
+	// Older sessions may only have a cached summary. Enrich the opened
+	// conversation without making its messages depend on the projection.
+	lookup, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var projection projections
+	if a.call(lookup, "session/projections", map[string]string{"sessionId": id}, &projection) == nil {
+		used := projection.Values.ModelSelection.LastUsed
+		result.ModelProvider = used.Provider
+		result.Model = used.Model
+		result.ReasoningEffort = used.ReasoningEffort
+		result.ModelSeq = projection.modelSeq()
+	}
+	return result, nil
 }

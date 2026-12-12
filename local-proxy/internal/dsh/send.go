@@ -193,13 +193,19 @@ func failureHint(code string) string {
 }
 
 func (a *Adapter) workingDirectory(ctx context.Context, id string) (string, error) {
-	items, err := a.summaries(ctx)
+	items, _, err := a.summaries(ctx)
 	if err != nil {
 		return "", err
 	}
 	for _, item := range items {
 		if item.ID != id {
 			continue
+		}
+		if item.Origin == "subagent" {
+			return "", fmt.Errorf("%w: DSH subagent sessions are read-only", session.ErrInvalid)
+		}
+		if item.FormatStatus == "migration-required" {
+			return "", fmt.Errorf("%w: open the session in DSH to finish migration before sending", session.ErrInvalid)
 		}
 		// Inactive sessions may only have a partial or stale listing hint.
 		if item.Projections.Kind != "sequenced" {

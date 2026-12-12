@@ -17,9 +17,10 @@ var (
 	ErrInvalid = errors.New("invalid request")
 	ErrBusy    = errors.New("session is busy")
 	// ErrActiveWriter is a pre-submission conflict, not a failed turn.
-	ErrActiveWriter     = fmt.Errorf("%w: another client holds the writer", ErrBusy)
-	ErrQueueUnsupported = errors.New("this agent does not support queuing")
-	ErrNotFound         = errors.New("session not found")
+	ErrActiveWriter        = fmt.Errorf("%w: another client holds the writer", ErrBusy)
+	ErrQueueUnsupported    = errors.New("this agent does not support queuing")
+	ErrNotFound            = errors.New("session not found")
+	ErrSubagentUnavailable = errors.New("the agent could not verify this child session")
 )
 
 type Adapter interface {
@@ -96,20 +97,25 @@ func Send(ctx context.Context, adapter Adapter, id, text string, requestID *stri
 }
 
 type PageOptions struct {
-	Limit  int    `json:"limit,omitempty"`
-	Cursor string `json:"cursor,omitempty"`
+	Limit        int    `json:"limit,omitempty"`
+	Cursor       string `json:"cursor,omitempty"`
+	IncludeModel bool   `json:"-"`
 }
 
 type Session struct {
-	ID              string `json:"id"`
-	Agent           string `json:"agent"`
-	Title           string `json:"title"`
-	Cwd             string `json:"cwd"`
-	OriginalCwd     string `json:"originalCwd,omitempty"`
-	ModelProvider   string `json:"modelProvider"`
-	Model           string `json:"model,omitempty"`
-	ReasoningEffort string `json:"reasoningEffort,omitempty"`
-	UpdatedAt       int64  `json:"updatedAt"`
+	ID                string `json:"id"`
+	Agent             string `json:"agent"`
+	Title             string `json:"title"`
+	Cwd               string `json:"cwd"`
+	ReadOnly          bool   `json:"readOnly,omitempty"`
+	RequiresMigration bool   `json:"requiresMigration,omitempty"`
+	Blank             bool   `json:"blank,omitempty"`
+	OriginalCwd       string `json:"originalCwd,omitempty"`
+	ModelProvider     string `json:"modelProvider"`
+	Model             string `json:"model,omitempty"`
+	ReasoningEffort   string `json:"reasoningEffort,omitempty"`
+	ModelSeq          *int64 `json:"modelSeq,omitempty"`
+	UpdatedAt         int64  `json:"updatedAt"`
 }
 
 type SessionPage struct {
@@ -118,9 +124,13 @@ type SessionPage struct {
 }
 
 type HistoryPage struct {
-	SessionID  string            `json:"sessionId"`
-	Turns      []json.RawMessage `json:"turns"`
-	NextCursor *string           `json:"nextCursor"`
+	SessionID       string            `json:"sessionId"`
+	Turns           []json.RawMessage `json:"turns"`
+	NextCursor      *string           `json:"nextCursor"`
+	ModelProvider   string            `json:"modelProvider,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	ReasoningEffort string            `json:"reasoningEffort,omitempty"`
+	ModelSeq        *int64            `json:"modelSeq,omitempty"`
 }
 
 type Event struct {

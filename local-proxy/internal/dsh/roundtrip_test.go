@@ -232,6 +232,11 @@ func TestWebHostRoundTrip(t *testing.T) {
 		moved.Sessions[0].Cwd != current || moved.Sessions[0].OriginalCwd != cwd {
 		t.Fatalf("directory change lost after restart: %+v %v", moved, err)
 	}
+	opened := getHistory(t, reopened, a, "")
+	if len(opened["model"]) <= 2 || len(opened["modelProvider"]) <= 2 || len(opened["modelSeq"]) == 0 {
+		t.Errorf("missing last used model in opened session: %s", opened)
+	}
+	t.Logf("opened session after restart: provider=%s model=%s effort=%s", opened["modelProvider"], opened["model"], opened["reasoningEffort"])
 	if err := reopened.SendSessionMessageWithID(ctx, a, "retry-marker", "same-request", discard); err != nil {
 		t.Fatal(err)
 	}

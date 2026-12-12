@@ -12,23 +12,40 @@ import (
 )
 
 type summary struct {
-	ID          string      `json:"sessionId"`
-	Cwd         string      `json:"cwd"`
-	UpdatedAt   int64       `json:"updatedAt"`
-	Projections projections `json:"projections"`
+	ID           string      `json:"sessionId"`
+	Origin       string      `json:"origin"`
+	FormatStatus string      `json:"formatStatus"`
+	ParentID     string      `json:"parentSessionId"`
+	Blank        bool        `json:"blank"`
+	Cwd          string      `json:"cwd"`
+	UpdatedAt    int64       `json:"updatedAt"`
+	Projections  projections `json:"projections"`
 }
 
+type subagentParents map[string]string
+
 type projections struct {
-	Kind   string `json:"kind"`
-	Values struct {
+	Kind    string `json:"kind"`
+	AsOfSeq *int64 `json:"asOfSeq"`
+	Values  struct {
 		WorkingDirectory string `json:"workingDirectory"`
 		Title            string `json:"title"`
 		ModelSelection   struct {
 			LastUsed struct {
-				Provider string `json:"provider"`
+				Provider        string `json:"provider"`
+				Model           string `json:"model"`
+				ReasoningEffort string `json:"reasoningEffort"`
 			} `json:"lastUsed"`
 		} `json:"modelSelection"`
 	} `json:"values"`
+}
+
+// Cached projections have a different sequence space from live snapshots.
+func (p projections) modelSeq() *int64 {
+	if p.Kind != "sequenced" || p.Values.ModelSelection.LastUsed.Model == "" {
+		return nil
+	}
+	return p.AsOfSeq
 }
 
 // The header retains the creation directory after a working_directory change.
@@ -40,17 +57,27 @@ func (s summary) directory() string {
 }
 
 // DSH 0.2.2-rc.5 returns all visible summaries in activity order.
-func (a *Adapter) summaries(ctx context.Context) ([]summary, error) {
+func (a *Adapter) summaries(ctx context.Context) ([]summary, *subagentParents, error) {
 	var result struct {
 		Items []summary `json:"items"`
 	}
 	if err := a.call(ctx, "session/list", struct{}{}, &result); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if result.Items == nil {
-		return nil, errors.New("DSH returned no session list")
+		return nil, nil, errors.New("DSH returned no session list")
 	}
-	return result.Items, nil
+	// Ordinary forks can also have a parent. Only DSH's explicit origin
+	// distinguishes the child sessions that require a subagent address.
+	parents := make(subagentParents)
+	for _, item := range result.Items {
+		if item.Origin == "subagent" {
+			// An empty parent still identifies a child, but cannot address it.
+			parents[item.ID] = item.ParentID
+		}
+	}
+	a.parents.Store(&parents)
+	return result.Items, &parents, nil
 }
 
 func (a *Adapter) ListSessions(ctx context.Context, cwd string, page session.PageOptions) (session.SessionPage, error) {
@@ -61,7 +88,7 @@ func (a *Adapter) ListSessions(ctx context.Context, cwd string, page session.Pag
 		}
 		cwd = absolute
 	}
-	items, err := a.summaries(ctx)
+	items, _, err := a.summaries(ctx)
 	if err != nil {
 		return session.SessionPage{}, err
 	}
@@ -92,9 +119,17 @@ func (a *Adapter) ListSessions(ctx context.Context, cwd string, page session.Pag
 		if title == "" {
 			title = item.ID
 		}
+		used := values.ModelSelection.LastUsed
 		entry := session.Session{
 			ID: item.ID, Agent: "dsh", Cwd: current, Title: title,
-			ModelProvider: values.ModelSelection.LastUsed.Provider, UpdatedAt: item.UpdatedAt / 1000,
+			ReadOnly:          item.Origin == "subagent",
+			Blank:             item.Blank,
+			RequiresMigration: item.FormatStatus == "migration-required",
+			ModelProvider:     used.Provider,
+			Model:             used.Model,
+			ReasoningEffort:   used.ReasoningEffort,
+			ModelSeq:          item.Projections.modelSeq(),
+			UpdatedAt:         item.UpdatedAt / 1000,
 		}
 		if current != item.Cwd {
 			entry.OriginalCwd = item.Cwd

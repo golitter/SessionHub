@@ -90,7 +90,14 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported history view")
 		return
 	}
+	page.IncludeModel = view == "" && page.Cursor == ""
 	result, err := a.adapter.ReadSessionHistory(r.Context(), sessionID, page)
+	if errors.Is(err, session.ErrSubagentUnavailable) {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"code": "subagent_unavailable", "error": session.ErrSubagentUnavailable.Error(),
+		})
+		return
+	}
 	if err == nil && view == "messages" {
 		result, err = messageView(result)
 	}

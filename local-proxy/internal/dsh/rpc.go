@@ -72,8 +72,10 @@ func (a *Adapter) call(ctx context.Context, method string, arg, target any) erro
 		switch failure.Code {
 		case "session/writer-held", "session/agent-busy":
 			kind = session.ErrBusy
-		case "session/not-found":
+		case "session/not-found", "subagent/not-found":
 			kind = session.ErrNotFound
+		case "subagent/catalog-diagnostic", "subagent/unauthorized":
+			kind = session.ErrSubagentUnavailable
 		case "gateway/bad-request":
 			kind = session.ErrInvalid
 		default:

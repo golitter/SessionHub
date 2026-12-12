@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"sessionhub/local-proxy/internal/session"
@@ -23,6 +24,8 @@ type Adapter struct {
 	baseURL string
 	stop    func()
 	exited  <-chan error
+	// Each successful session/list publishes an immutable child-to-parent map.
+	parents atomic.Pointer[subagentParents]
 }
 
 // Exited reports the child process result, including a clean but unexpected exit.
