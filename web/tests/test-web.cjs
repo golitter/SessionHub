@@ -4,6 +4,8 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
+const { mkdtempSync, rmSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { chromium } = require("playwright");
 
@@ -11,13 +13,14 @@ const token = "web-test-only";
 const dev = process.argv[2] === "--dev";
 const binary = process.argv[dev ? 3 : 2];
 if (!binary) throw new Error("Usage: node tests/test-web.cjs [--dev] /path/to/sessionhub");
-let proxy, browser, url, vite;
+let proxy, browser, url, vite, home;
 before(async () => {
+  home = mkdtempSync(path.join(tmpdir(), "sessionhub-web-"));
   proxy = spawn(binary, [
     "serve", "-listen", "127.0.0.1:0", "-codex", "unused-test-codex",
     "-project", __dirname, "-project", path.dirname(__dirname),
   ], {
-    env: { ...process.env, SESSIONHUB_TOKEN: token, SESSIONHUB_MAIL_CONFIG: "off" },
+    env: { ...process.env, HOME: home, USERPROFILE: home, SESSIONHUB_TOKEN: token, SESSIONHUB_MAIL_CONFIG: "off" },
   });
   const [line] = await once(proxy.stderr, "data");
   url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
@@ -40,6 +43,7 @@ after(async () => {
   proxy?.kill();
   await browser?.close();
   await vite?.close();
+  if (home) rmSync(home, { recursive: true, force: true });
 });
 
 async function open(t, width = 1280, lan = false) {
@@ -139,11 +143,13 @@ test("browser login survives reload and a second tab, logout clears the grant", 
   await button(page, "断开连接").waitFor();
   // These two choices came through the CLI, authenticated project endpoint
   // and actual browser cookie. Only the native session list is mocked here.
-  await button(page, "选择项目").click();
-  assert.deepEqual(await page.locator("#choices button").evaluateAll(nodes =>
-    nodes.map(n => n.querySelector("span").firstChild.textContent)
-  ), [path.basename(__dirname), path.basename(path.dirname(__dirname))]);
-  await button(page, "关闭").click();
+  await button(page, "选择助手").waitFor();
+  const shortcuts = [path.basename(__dirname), path.basename(path.dirname(__dirname))];
+  assert.deepEqual(await page.locator("#projects .project span").allTextContents(), shortcuts);
+  for (const name of shortcuts) assert.ok(await button(page, "在 " + name + " 新建会话").isEnabled());
+  await button(page, "选择助手").click();
+  await page.getByText("新建独立会话", { exact: true }).first().waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
   const other = await context.newPage();
   other.setDefaultTimeout(3500);
   await other.goto(url);
@@ -165,15 +171,14 @@ test("choosing a project while chat is loading focuses the composer when it arri
   await page.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions: [] } }));
   await login(page);
   await page.getByText("正在加载对话…").waitFor();
-  await button(page, "新建会话").click();
-  await page.locator("#choices button").first().click();
+  await button(page, "在 tests 新建会话").click();
   chunk.resolve();
   const message = page.locator("#message");
   await message.waitFor();
   assert.ok(await message.evaluate(el => el === document.activeElement));
 });
 
-test("new conversation uses only configured projects and attaches to the fresh native session", async t => {
+test("new conversation uses only configured projects on a legacy proxy and attaches to the fresh native session", async t => {
   const page = await open(t);
   const projects = [
     { id: "allowed", name: "中文项目", cwd: "/tmp/中文项目", agent: "codex" },
@@ -349,7 +354,7 @@ test("an unconfirmed sign-out clears the page and can be retried", async t => {
   assert.equal((await page.context().cookies()).length, 0);
 });
 
-test("history alone grants no new project and a phone can create in a configured empty one", async t => {
+test("legacy history supplies no creation target and a phone can create in a configured empty project", async t => {
   const page = await open(t, 375, true);
   const project = { id: "p", name: "空项目", cwd: "/项目/空项目", agent: "dsh" };
   await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects: [project] } }));
@@ -530,7 +535,7 @@ test("reload restores a later page by native ID, never the unsent text or an emp
   await page.getByText("问题 B", { exact: true }).waitFor();
   await page.locator("#message").fill("未发的内容不落盘");
   await button(page, "新建会话").click();
-  await page.locator("#choices button").first().click();
+  await page.getByText("新建独立会话", { exact: true }).first().waitFor();
   await page.locator("#message").fill("新会话也不保存");
   await page.reload();
   await page.getByText("问题 B", { exact: true }).waitFor();
@@ -610,17 +615,16 @@ test("Codex reports only native model and effort, with no switches or send overr
 test("new Codex session displays confirmed model only, missing effort never guesses a default", async t => {
   const page = await open(t);
   await connect(page, "codex");
-  await page.route("**/api/v1/projects/*/sessions", route => {
+  await page.route("**/api/v1/projects/independent/sessions", route => {
     assert.deepEqual(route.request().postDataJSON(), { text: "hi" });
     return stream(route, [
-      { type: "session.created", sessionId: "fresh", cwd: __dirname, model: "configured-model" },
+      { type: "session.created", sessionId: "fresh", cwd: independentCwd, independent: true, model: "configured-model" },
       { type: "turn.accepted", sessionId: "fresh", model: "configured-model" },
       { method: "item/completed", params: { threadId: "fresh", item: reply("你好") } },
       { method: "turn/completed", params: { threadId: "fresh", turn: { status: "completed" } } },
     ]);
   });
   await button(page, "新建会话").click();
-  await page.locator("#choices button").first().click();
   const toolbar = page.locator(".toolbar");
   assert.doesNotMatch(await toolbar.innerText(), /configured-model/);
   await page.locator("#message").fill("hi");
@@ -1075,7 +1079,7 @@ test("automatic list sync discovers the first desktop chat in an empty workspace
     sessionId: "A", turns: [{ id: "external", status: "completed", items: [user("来自桌面")] }],
   } }));
   await login(page);
-  await button(page, "选择项目").waitFor();
+  await button(page, "选择助手").waitFor();
   chats = [topic("A", "codex")];
   await page.clock.fastForward(26000);
   await page.getByText("来自桌面", { exact: true }).waitFor();
@@ -3208,7 +3212,9 @@ async function unified(page) {
     })),
     more: [],
   };
-  await page.route("**/api/v1/projects", r => r.fulfill({ json: { projects: data.projects, proxies: data.proxies } }));
+  await page.route("**/api/v1/projects", r => r.fulfill({ json: {
+    projects: data.projects, assistants: data.assistants, proxies: data.proxies,
+  } }));
   await page.route("**/api/v1/sessions*", r => {
     const more = new URL(r.request().url()).searchParams.has("cursor");
     return r.fulfill({ json: { proxies: data.proxies, sessions: more ? data.more : data.sessions,
@@ -3222,6 +3228,218 @@ async function unified(page) {
   });
   return data;
 }
+
+const independentCwd = "/home/example/.sessionhub/codex/20261213-1234567890abcdef12345678";
+
+async function independentSources(page) {
+  const data = await unified(page);
+  data.assistants = data.projects.map((p, i) => ({
+    ...p, id: "assistant-" + i, nativeId: "independent", independent: true,
+    cwd: "", name: p.agent === "codex" ? "Codex" : "DSH",
+  }));
+  data.projects = [];
+  data.sessions.forEach((s, i) => { s.historyProjectId = "history-" + i; });
+  return data;
+}
+
+test("independent creation uses the chosen assistant, hides generated paths and keeps historical shortcuts", async t => {
+  const page = await open(t);
+  const data = await independentSources(page);
+  data.proxies[2].online = false;
+  const posts = [];
+  await page.route("**/api/v1/projects/*/sessions", route => {
+    posts.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+    const fresh = {
+      ...data.sessions[1], id: "fresh", nativeId: "native-fresh", title: "独立问题",
+      independent: true, cwd: independentCwd, historyProjectId: undefined,
+    };
+    data.sessions.unshift(fresh);
+    return stream(route, [
+      { type: "session.created", sessionId: fresh.id, cwd: fresh.cwd, independent: true,
+        proxyId: fresh.proxyId, proxyName: fresh.proxyName, nativeId: fresh.nativeId },
+      { type: "turn.accepted", sessionId: fresh.id },
+      { method: "item/completed", params: { threadId: fresh.id, item: reply("独立回复") } },
+      { method: "turn/completed", params: { threadId: fresh.id, turn: { status: "completed" } } },
+    ]);
+  });
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  await button(page, "新建会话").click();
+  const dialog = page.getByRole("dialog");
+  assert.doesNotMatch(await dialog.innerText(), /中文项目|\/tmp\//);
+  assert.equal(await dialog.locator("input,textarea").count(), 0);
+  assert.ok(await button(dialog, "实验机 · DSH").isDisabled());
+  await button(dialog, "笔记本 · Codex").click();
+  const input = page.locator("#message");
+  await input.fill("独立问题");
+  await button(page, "在 中文项目 新建会话 · 工作站 · Codex").click();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("项目草稿");
+  await button(page, "新建会话").click();
+  await button(dialog, "笔记本 · Codex").click();
+  assert.equal(await input.inputValue(), "独立问题");
+  assert.deepEqual(posts, []);
+  await input.press("Enter");
+  await page.getByText("独立回复", { exact: true }).waitFor();
+  assert.deepEqual(posts, [["/api/v1/projects/assistant-1/sessions", { text: "独立问题" }]]);
+  await page.locator("#independent .row").filter({ hasText: "独立问题" }).waitFor();
+  assert.doesNotMatch(await page.locator("body").innerText(), /1234567890abcdef/);
+  await button(page, "会话详情").click();
+  assert.ok((await dialog.innerText()).includes(independentCwd));
+  await button(page, "关闭").click();
+  await page.reload();
+  await page.getByText("历史 fresh").waitFor();
+  assert.equal(await page.locator("#independent .row").count(), 1);
+  assert.equal(await page.locator("#projects .row").count(), 3);
+  assert.doesNotMatch(await page.locator("body").innerText(), /1234567890abcdef/);
+});
+
+test("a filtered assistant opens directly and the project plus uses its own verified historical route", async t => {
+  const page = await open(t);
+  const data = await independentSources(page);
+  delete data.sessions[0].historyProjectId;
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  assert.ok(await button(page, "在 中文项目 新建会话 · 工作站 · Codex").isDisabled());
+  await button(page, "DSH").click();
+  await button(page, "新建会话").click();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  const composer = await page.locator("#composer").innerText();
+  assert.match(composer, /实验机/);
+  assert.match(composer, /DSH/);
+  const input = page.locator("#message");
+  await input.fill("独立草稿");
+  await button(page, "在 中文项目 新建会话 · 实验机 · DSH").click();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("同目录问题");
+  const refresh = page.waitForResponse("**/api/v1/sessions");
+  await button(page, "刷新会话列表").click();
+  await refresh;
+  await button(page, "刷新会话列表").click({ trial: true });
+  assert.equal(await input.inputValue(), "同目录问题");
+  const sent = page.waitForRequest("**/api/v1/projects/*/sessions");
+  await page.route("**/api/v1/projects/*/sessions", r => r.fulfill({ status: 409, json: {} }));
+  await input.press("Enter");
+  const req = await sent;
+  assert.equal(new URL(req.url()).pathname, "/api/v1/projects/history-2/sessions");
+  assert.deepEqual(req.postDataJSON(), { text: "同目录问题" });
+  await page.getByRole("alert").first().waitFor();
+  assert.equal(await input.inputValue(), "同目录问题");
+});
+
+test("independent first send on a phone stays blocked after a lost response, even across assistant changes", async t => {
+  const page = await open(t, 320);
+  const data = await independentSources(page);
+  // One machine serves two assistants. An uncertain send must only affect its own assistant.
+  for (const row of [data.proxies[2], data.assistants[2], data.sessions[2]]) {
+    row.proxyId = "a";
+    if (row === data.proxies[2]) row.name = "工作站";
+    else row.proxyName = "工作站";
+  }
+  const posts = [];
+  await page.route("**/api/v1/projects/*/sessions", route => {
+    posts.push(new URL(route.request().url()).pathname);
+    return route.abort();
+  });
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const create = async agent => {
+    await button(page, "新建会话").click();
+    const dialog = page.getByRole("dialog");
+    assert.deepEqual(await dialog.locator("h3").allTextContents(), ["工作站", "笔记本"]);
+    await button(dialog, "工作站 · " + agent).click();
+    await page.getByRole("heading", { name: "新建独立会话" }).waitFor();
+  };
+  await create("DSH");
+  const input = page.locator("#message");
+  await input.fill("首次发送待核对");
+  await button(page, "发送消息").click();
+  await button(page, "允许重新创建").waitFor();
+  await create("Codex");
+  assert.equal(await input.inputValue(), "");
+  await input.fill("另一份独立草稿");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  await create("DSH");
+  assert.equal(await input.inputValue(), "首次发送待核对");
+  assert.ok(await button(page, "发送消息").isDisabled());
+  await input.press("Enter");
+  await button(page, "允许重新创建").click();
+  assert.ok(await button(page, "发送消息").isEnabled());
+  assert.deepEqual(posts, ["/api/v1/projects/assistant-2/sessions"]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+});
+
+test("a project keeps its uncertain send across configured and historical routes", async t => {
+  const page = await open(t);
+  const data = await independentSources(page);
+  const preset = {
+    proxyId: "a", proxyName: "工作站", agent: "codex", id: "preset", name: "中文项目", cwd: "/tmp/中文项目",
+  };
+  data.projects.push(preset);
+  const posts = [];
+  await page.route("**/api/v1/projects/*/sessions", route => {
+    posts.push(new URL(route.request().url()).pathname);
+    if (posts.length === 1) return route.abort();
+    return route.fulfill({ status: 502, json: posts.length === 2 ? { code: "history_check_failed" } : {} });
+  });
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  const input = page.locator("#message");
+  const create = button(page, "在 中文项目 新建会话 · 工作站 · Codex");
+  await create.click();
+  await input.fill("核对这一条");
+  await input.press("Enter");
+  await button(page, "允许重新创建").waitFor();
+  for (const projects of [[], [preset], []]) {
+    const search = page.getByRole("searchbox");
+    await search.fill("会话 1");
+    data.projects = projects;
+    await button(page, "刷新会话列表").click();
+    await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+    assert.equal(await search.inputValue(), "会话 1");
+    await search.clear();
+    await button(page, "在 中文项目 新建会话 · 笔记本 · Codex").click();
+    assert.equal(await input.inputValue(), "");
+    await create.click();
+    assert.equal(await input.inputValue(), "核对这一条");
+    assert.ok(await button(page, "发送消息").isDisabled());
+    await input.press("Enter");
+  }
+  assert.deepEqual(posts, ["/api/v1/projects/preset/sessions"]);
+  await button(page, "允许重新创建").click();
+  await input.press("Enter");
+  await page.getByText(/暂时无法核对历史项目/).waitFor();
+  assert.equal(await input.inputValue(), "核对这一条");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  await input.press("Enter");
+  await button(page, "允许重新创建").waitFor();
+  assert.ok(await button(page, "发送消息").isDisabled());
+  assert.deepEqual(posts.slice(1), Array(2).fill("/api/v1/projects/history-0/sessions"));
+});
+
+test("a later page history shortcut rechecks its project on refresh and stops when it disappears", async t => {
+  const page = await open(t);
+  const data = await independentSources(page);
+  data.more = [data.sessions.pop()];
+  await login(page);
+  await page.getByText("历史 global-0").waitFor();
+  await button(page, "加载更多会话").click();
+  await button(page, "在 中文项目 新建会话 · 实验机 · DSH").click();
+  const input = page.locator("#message");
+  await input.fill("历史项目第二页");
+  const later = page.waitForResponse(/\/api\/v1\/sessions\?.*cursor=next/);
+  await button(page, "刷新会话列表").click();
+  await later;
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  assert.equal(await input.inputValue(), "历史项目第二页");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  delete data.more[0].historyProjectId;
+  await button(page, "刷新会话列表").click();
+  await page.locator("#unavailable").waitFor();
+  assert.equal(await input.inputValue(), "历史项目第二页");
+  assert.ok(await button(page, "发送消息").isDisabled());
+  assert.ok(await button(page, "在 中文项目 新建会话 · 实验机 · DSH").isDisabled());
+});
 
 test("unified sidebar separates identical folders, filters sources and searches native IDs", async t => {
   const page = await open(t);

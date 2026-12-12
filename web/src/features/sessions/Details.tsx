@@ -19,7 +19,7 @@ export function Details({ close }: { close: () => void }) {
     [codex ? "推理强度" : "上次推理强度", !current.projectId && (current.reasoningEffort || unknown)],
     ["模型供应商", current.modelProvider],
     ["创建目录", current.originalCwd],
-    ["项目 ID", current.projectId && current.nativeId],
+    ["项目 ID", !current.independent && current.projectId && current.nativeId],
     ["会话 ID", connected && !current.projectId && (current.nativeId || current.id)],
     ["最近更新", current.updatedAt ? new Date(current.updatedAt * 1000).toLocaleString("zh-CN") : null],
   ] as const

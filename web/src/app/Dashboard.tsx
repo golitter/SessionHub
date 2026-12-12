@@ -6,6 +6,7 @@ import { Sidebar } from "@/components/layout/Sidebar"
 import { Header } from "@/components/layout/Header"
 import { Button } from "@/components/ui/button"
 import { Details } from "@/features/sessions/Details"
+import { assistantChoices } from "@/features/sessions/catalog"
 import { Guide } from "@/features/auth/Guide"
 import { ProjectDialog } from "@/features/projects/ProjectDialog"
 import { useWorkspace } from "./context"
@@ -29,6 +30,7 @@ const mobile = matchMedia("(max-width: 800px)")
 export default function Dashboard() {
   const workspace = useWorkspace()
   const [popup, setPopup] = useState<Popup>()
+  const [source, setSource] = useState("")
   const [open, setOpen] = useState(!mobile.matches)
   const [small, setSmall] = useState(mobile.matches)
   const search = useRef<HTMLInputElement>(null)
@@ -44,6 +46,11 @@ export default function Dashboard() {
     opener.current?.focus()
   }
   function choose() {
+    const list = workspace.repo.listing
+    if (list.assistants) {
+      const choices = assistantChoices(list, source).filter((item) => item.project)
+      if (choices.length === 1 && choices[0].project) return create(choices[0].project)
+    }
     setPopup("projects")
   }
   function close() {
@@ -109,6 +116,8 @@ export default function Dashboard() {
         跳到对话
       </a>
       <Sidebar
+        source={source}
+        setSource={setSource}
         search={search}
         collapse={collapse}
         close={closeSidebar}
@@ -141,7 +150,7 @@ export default function Dashboard() {
           <Chat input={input} choose={choose} mobile={small} />
         </Suspense>
       </main>
-      {popup === "projects" && <ProjectDialog close={close} choose={create} />}
+      {popup === "projects" && <ProjectDialog source={source} close={close} choose={create} />}
       {popup === "help" && <Guide close={close} />}
       {popup === "details" && <Details close={close} />}
     </div>

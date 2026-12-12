@@ -29,7 +29,7 @@ export function Composer({ input, submit }: Props) {
   const navigate = useNavigate()
   const { current, connected, notice, missing, sending, reading, history } = useView((s) => s)
   const source = current && statusFor(current, proxies)
-  const listFailure = current?.projectId ? source?.projectError : source?.error
+  const listFailure = current?.projectId && !current.fromHistory ? source?.projectError : source?.error
   const draft = useStore(workspace.outbox.store, (state) => current && state.drafts.get(current.id))
   const pending = useStore(workspace.outbox.store, (state) => current && state.queued.get(current.id))
   const offer = !missing && draft?.offer
@@ -84,9 +84,11 @@ export function Composer({ input, submit }: Props) {
             ? "当前代理已离线，已暂停发送。草稿仍在，重新连接后可继续。"
             : listFailure
               ? "列表读取失败，已暂停发送。草稿仍在，请稍后刷新列表。"
-              : current?.projectId
-                ? "项目已不在配置列表中，已暂停发送。请复制保存草稿后再切换项目。"
-                : "当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。"}
+              : current?.projectId && (current.independent || current.fromHistory)
+                ? "此处暂时无法新建会话，已暂停发送。草稿仍在，请刷新会话列表核对。"
+                : current?.projectId
+                  ? "项目已不在配置列表中，已暂停发送。请复制保存草稿后再切换项目。"
+                  : "当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。"}
         </div>
       )}
       {(pending || offer || sending === "queue") && (

@@ -37,7 +37,7 @@ async function stop(child) {
   clearTimeout(timer);
 }
 
-test("unified server routes identical native IDs, survives disconnects and never replays writes", async (t) => {
+test("unified server isolates workspaces and native IDs, survives disconnects and never replays writes", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sessionhub-multi-"));
   const children = new Set();
   let browser;
@@ -60,9 +60,12 @@ test("unified server routes identical native IDs, survives disconnects and never
   ];
   const config = path.join(root, "proxies.json");
   fs.writeFileSync(config, JSON.stringify({ proxies }));
-  for (const { tokenEnv } of proxies) {
+  const home = (p) => path.join(root, p.proxyId);
+  for (const p of proxies) {
+    const { tokenEnv } = p;
     serverEnv[tokenEnv] = token();
     fs.mkdirSync(path.join(root, tokenEnv));
+    fs.mkdirSync(home(p), { recursive: true });
   }
   const [ac, ad, bc] = proxies;
   const local = (p, name) => path.join(root, p.tokenEnv, name);
@@ -98,6 +101,7 @@ test("unified server routes identical native IDs, survives disconnects and never
     const { agent, proxyId, tokenEnv } = p;
     const localEnv = {
       ...env,
+      HOME: home(p),
       FIXTURE_WORKER: tokenEnv,
       FIXTURE_HOME: path.join(root, tokenEnv),
       FIXTURE_PROJECT: project,
@@ -118,14 +122,15 @@ test("unified server routes identical native IDs, survives disconnects and never
         agent,
         "-" + agent,
         fixture,
-        "-project",
-        project,
+        // Only one worker has configured projects. The others must get
+        // their project actions from native history.
+        ...(p === ac ? ["-project", project] : []),
       ],
       localEnv,
     );
     return { ...app, token: localEnv.SESSIONHUB_TOKEN };
   }
-  async function request(route, data, app) {
+  async function request(route, data, app, expected = 200) {
     const response = await fetch((app?.url || url) + "/api/v1/" + route, {
       method: data ? "POST" : "GET",
       body: data && JSON.stringify(data),
@@ -135,7 +140,7 @@ test("unified server routes identical native IDs, survives disconnects and never
         "Content-Type": "application/json",
       },
     });
-    assert.equal(response.status, 200, route);
+    assert.equal(response.status, expected, route);
     return response;
   }
   const sessions = async (app) => (await request("sessions", undefined, app)).json();
@@ -147,10 +152,16 @@ test("unified server routes identical native IDs, survives disconnects and never
   await online(0);
   let [alpha] = await Promise.all(proxies.map(connect));
   await online(3);
+  const { assistants, projects } = await (await request("projects")).json();
+  assert.equal(projects.length, 1);
+  assert.equal(assistants?.length, 3);
+  assert.equal(new Set(assistants.map((p) => p.id)).size, 3);
+  assert.ok(assistants.every((p) => p.independent && p.cwd === "" && p.nativeId === "independent"));
   const list = (await sessions()).sessions;
   assert.equal(new Set(list.map((s) => s.id)).size, 3);
   assert.ok(list.every((s) => s.nativeId === "same"));
-  const id = (p) => list.find((s) => s.proxyId === p.proxyId && s.agent === p.agent).id;
+  const from = (items, p) => items.find((s) => s.proxyId === p.proxyId && s.agent === p.agent);
+  const id = (p) => from(list, p).id;
   assert.equal((await sessions(alpha)).sessions[0].id, "same");
 
   browser = await chromium.launch();
@@ -213,42 +224,102 @@ test("unified server routes identical native IDs, survives disconnects and never
   fs.unlinkSync(local(ac, "busy"));
   assert.equal(fs.readFileSync(local(ac, "queued"), "utf8"), "same queued message\n");
 
-  for (const p of [bc, ad]) {
-    await button("新建会话").click();
-    await page
-      .locator("#choices button")
-      .filter({ hasText: p.name })
-      .filter({ hasText: new RegExp(p.agent, "i") })
-      .click();
-    await submit(p, "first");
-    await submit(p, "more");
-    await page.reload();
-    await page.getByText(p.tokenEnv + " replied to more").waitFor();
+  // Alpha shares its HOME between agents. Beta has another Codex with
+  // identical native session IDs, initial project path and project name.
+  for (const p of proxies) {
+    const source = p.name + " · " + (p.agent === "dsh" ? "DSH" : "Codex");
+    const parent = path.join(home(p), ".sessionhub", p.agent);
+    const folders = () => (fs.existsSync(parent) ? fs.readdirSync(parent).sort() : []);
+    const route = "projects/" + from(assistants, p).id + "/sessions";
+    await request(route, { text: "bad", cwd: project }, undefined, 400);
+    const names = [];
+    for (const n of [1, 2]) {
+      await button("新建会话").click();
+      await page.getByRole("dialog").getByRole("button", { name: source, exact: true }).click();
+      await page.getByRole("heading", { name: "新建独立会话" }).waitFor();
+      await input.fill("unsent draft");
+      assert.deepEqual(folders(), names);
+      const [creation] = await Promise.all([
+        page.waitForRequest(url + "/api/v1/" + route),
+        submit(p, "first " + n),
+      ]);
+      assert.deepEqual(creation.postDataJSON(), { text: "first " + n });
+      await page.locator('#independent .row[aria-current="true"]').waitFor();
+      await button("会话详情").click();
+      const cwd = await page.getByRole("dialog").locator('dt:has-text("工作目录") + dd').innerText();
+      await page.keyboard.press("Escape");
+      await submit(p, "more " + n);
+      const fresh = saved(p)["fresh" + n];
+      assert.equal(cwd, fresh.cwd);
+      assert.equal(path.dirname(fresh.cwd), parent);
+      assert.match(path.basename(fresh.cwd), /^\d{8}-[a-f0-9]{24}$/);
+      names.push(path.basename(fresh.cwd));
+      assert.deepEqual(folders(), names.sort());
+      assert.deepEqual(
+        fresh.rows.map(([text]) => text),
+        ["first " + n, "more " + n],
+      );
+      await page.reload();
+      await page.getByText(p.tokenEnv + " replied to more " + n).waitFor();
+      await page
+        .locator("#independent .row")
+        .filter({ hasText: p.tokenEnv + " fresh" + n })
+        .waitFor();
+      assert.doesNotMatch(await page.locator("aside").innerText(), new RegExp(path.basename(fresh.cwd)));
+    }
+    // The project action must work with or without an explicit -project.
+    assert.ok(from(list, p).historyProjectId);
+    await button("在 shared 新建会话 · " + source).click();
+    await submit(p, "in project");
+    const inProject = saved(p).fresh3;
+    assert.equal(inProject.cwd, project);
     assert.deepEqual(
-      saved(p).fresh.map(([text]) => text),
-      ["first", "more"],
+      inProject.rows.map(([text]) => text),
+      ["in project"],
     );
+    assert.deepEqual(folders(), names);
   }
   assert.deepEqual(errors, []);
   await page.close();
+
+  // A historical project may disappear after the user opens the sidebar.
+  fs.renameSync(project, project + ".moved");
+  assert.deepEqual((await (await request("projects")).json()).projects, []);
+  assert.ok((await sessions()).sessions.every((s) => !s.historyProjectId));
+  await request("projects/" + projects[0].id + "/sessions", { text: "moved project" }, undefined, 409);
+  for (const p of proxies) {
+    const route = "projects/" + from(list, p).historyProjectId + "/sessions";
+    await request(route, { text: "moved project" }, undefined, 409);
+    assert.equal(fs.existsSync(project), false);
+    assert.equal(Object.keys(saved(p)).length, 4);
+  }
+  fs.renameSync(project + ".moved", project);
+  assert.deepEqual((await (await request("projects")).json()).projects, projects);
+
   await stop(server);
   await launch(new URL(url).host);
   await online(3);
   const restored = (await sessions()).sessions;
-  assert.equal(restored.length, 5);
-  for (const p of proxies) assert.ok(restored.some((s) => s.id === id(p)));
+  for (const p of proxies) {
+    const native = saved(p);
+    const rows = restored.filter((s) => s.proxyId === p.proxyId && s.agent === p.agent);
+    assert.equal(rows.length, 4);
+    assert.ok(rows.some((s) => s.id === id(p)));
+    assert.equal(rows.filter((s) => s.independent && !s.historyProjectId).length, 2);
+    for (const s of rows) assert.equal(s.cwd, native[s.nativeId].cwd);
+  }
 
   // Retry the completed DSH request across a server restart. Replaying a
   // response must not write a second turn.
-  const [text, requestId] = saved(ad).same[1];
+  const [text, requestId] = saved(ad).same.rows[1];
   const replay = await request("sessions/" + id(ad) + "/messages", { text, requestId });
   assert.match(await replay.text(), /turn\/completed/);
   assert.deepEqual(
-    saved(ad).same.map((row) => row[0]),
+    saved(ad).same.rows.map((row) => row[0]),
     ["seed", "same machine"],
   );
   assert.deepEqual(
-    saved(bc).same.map((row) => row[0]),
+    saved(bc).same.rows.map((row) => row[0]),
     ["seed", "another machine"],
   );
 
@@ -283,7 +354,7 @@ test("unified server routes identical native IDs, survives disconnects and never
   assert.equal(history.sessionId, id(ac));
   assert.equal(history.turns[0].items[1].text, "AC replied to disconnect");
   assert.deepEqual(
-    saved(ac).same.map((row) => row[0]),
+    saved(ac).same.rows.map((row) => row[0]),
     ["seed", "reconnected", "disconnect"],
   );
 });

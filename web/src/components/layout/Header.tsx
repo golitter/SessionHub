@@ -14,8 +14,8 @@ interface Props {
 export function Header({ open, opener, choose, details }: Props) {
   const workspace = useWorkspace()
   const { current, connected, sending, reading } = useView((s) => s)
-  const { projects, proxies } = useListing()
-  const source = current || (!proxies && projects[0])
+  const { projects, proxies, assistants } = useListing()
+  const source = current || (!proxies && (assistants?.[0] || projects[0]))
   const label = source && sourceName(source)
   useEffect(() => {
     if (!connected || !label) return
@@ -40,7 +40,7 @@ export function Header({ open, opener, choose, details }: Props) {
       {current && (
         <div className="crumb">
           <Folder />
-          <span title={current.cwd}>{folder(current)}</span>
+          <span title={current.independent ? undefined : current.cwd}>{folder(current)}</span>
           <ChevronRight />
         </div>
       )}

@@ -456,7 +456,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .project:has(.source) {
+  .project:has(.source),
+  #independent .row {
     height: 50px;
   }
   .list-head {
@@ -487,6 +488,7 @@
     min-height: 0;
     overflow: auto;
   }
+  #independent,
   #projects section {
     margin-bottom: 17px;
   }
@@ -1021,7 +1023,7 @@
     border: 1px solid var(--line);
     border-radius: 12px;
   }
-  #choices button:hover {
+  #choices button:enabled:hover {
     background: var(--side);
     border-color: var(--border);
   }

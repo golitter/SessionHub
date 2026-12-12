@@ -11,13 +11,14 @@ for key in ("SESSIONHUB_TOKEN", "SESSIONHUB_PROXY_TOKEN", "SESSIONHUB_MAIL_CONFI
     assert key not in os.environ, f"unexpected assistant environment key {key}"
 
 worker = os.environ["FIXTURE_WORKER"]
-cwd = os.environ["FIXTURE_PROJECT"]
 home = Path(os.environ["FIXTURE_HOME"])
 store = home / "sessions.json"
 
 
 def read():
-    return json.loads(store.read_text()) if store.exists() else {"same": [["seed", "initial"]]}
+    if store.exists():
+        return json.loads(store.read_text())
+    return {"same": {"cwd": os.environ["FIXTURE_PROJECT"], "rows": [["seed", "initial"]]}}
 
 
 def save(sessions):
@@ -28,10 +29,12 @@ def save(sessions):
 
 
 def create(sessions, params):
-    assert params["cwd"] == cwd and "fresh" not in sessions
-    sessions["fresh"] = []
+    cwd = params["cwd"]
+    assert Path(cwd).is_dir()
+    sid = f"fresh{len(sessions)}"
+    sessions[sid] = {"cwd": cwd, "rows": []}
     save(sessions)
-    return "fresh"
+    return sid
 
 
 def blocks(text):
@@ -70,9 +73,15 @@ def codex():
         if method == "initialize":
             result = {}
         elif method == "thread/list":
-            result = {"data": [{"id": i, "name": f"{worker} {i}", "cwd": cwd} for i in sessions]}
+            result = {
+                "data": [
+                    {"id": i, "name": f"{worker} {i}", "cwd": session["cwd"]}
+                    for i, session in sessions.items()
+                    if not p.get("cwd") or p["cwd"] == session["cwd"]
+                ]
+            }
         elif method == "thread/turns/list":
-            turns = [turn(n, text) for n, (text, _) in enumerate(sessions[sid])]
+            turns = [turn(n, text) for n, (text, _) in enumerate(sessions[sid]["rows"])]
             result = {"data": turns[::-1]}
         elif method in ("thread/start", "thread/resume"):
             if method == "thread/start":
@@ -83,15 +92,16 @@ def codex():
                     error={"code": -32600, "message": f"thread {sid} already has an active writer"},
                 )
                 continue
-            result = {"thread": {"id": sid, "cwd": cwd}}
+            result = {"thread": {"id": sid, "cwd": sessions[sid]["cwd"]}}
         elif method == "thread/queue/add":
             with (home / "queued").open("a") as log:
                 print(sid, p["input"][0]["text"], file=log)
             result = {"queuedSubmission": {"id": "receipt", **p}}
         elif method == "turn/start":
             text = p["input"][0]["text"]
-            answer = turn(len(sessions[sid]), text)
-            sessions[sid].append([text, None])
+            rows = sessions[sid]["rows"]
+            answer = turn(len(rows), text)
+            rows.append([text, None])
             save(sessions)
             emit(id=rid, result={"turn": {"id": answer["id"]}})
             if text == "disconnect":
@@ -129,20 +139,20 @@ def dsh(method, p):
             "items": [
                 {
                     "sessionId": i,
-                    "cwd": cwd,
+                    "cwd": session["cwd"],
                     "projections": {"kind": "sequenced", "values": {"title": f"{worker} {i}"}},
                 }
-                for i in sessions
+                for i, session in sessions.items()
             ]
         }
     if method == "session/events":
-        return {"records": records(sessions[sid]), "hasMore": False}
+        return {"records": records(sessions[sid]["rows"]), "hasMore": False}
     if method == "session/projections":
         return {"kind": "sequenced", "values": {}}
     if method == "session/create":
         return {"sessionId": create(sessions, p)}
     if method == "session/prompt":
-        sessions[sid].append([p["content"][0]["text"], p["requestId"]])
+        sessions[sid]["rows"].append([p["content"][0]["text"], p["requestId"]])
         save(sessions)
         return {"accepted": True}
     if method == "session/wait":
