@@ -14,7 +14,7 @@ SessionHub 使用本机 **DSH Web Host** 创建、读取和续聊会话。Linux 
 | [列出会话](../../local-proxy/internal/dsh/list.go) | `session/list` 返回可见会话摘要。代理按当前目录筛选，再用上一页最后一条会话的原生 ID 作为游标分页。 |
 | [读取历史](../../local-proxy/internal/dsh/history.go) | 代理向 `session/events` 请求每页最多 50 条消息，跨页拼成轮次，按 `limit` 返回，默认 25 轮。下一页从本页最早一轮的起始序号往前读。 |
 | [查看子会话](../../local-proxy/internal/dsh/subagent_test.go) | 仅当列表明确给出 `origin=subagent` 和直接父会话 ID 时，代理用父子会话 ID 共同寻址。命令行直接读取遇到占用时，先向 DSH 核对父子关系，再决定是否重试读取。普通分支仍使用自己的会话 ID。 |
-| [从预设项目新建](../reference/session-api.md#可选项目与新建会话) | 首条消息由代理按项目 ID 查找已配置的目录，调用 `session/create` 后核对 DSH 实际目录。网页先收到带原生 ID 和 `requestId` 的 `session.created`，再接收首轮消息事件。 |
+| [独立会话与项目新建](../reference/session-api.md#可选项目与新建会话) | 首条消息由代理在 `~/.sessionhub/dsh/` 下分配独立目录，或使用历史项目、预设项目的目录。调用 `session/create` 后核对 DSH 实际目录。直连网页先收到带原生 ID 和 `requestId` 的 `session.created`，再接收首轮消息事件。 |
 | [发送或重放](../../local-proxy/internal/dsh/send.go) | 代理先从摘要核对当前目录，必要时查询 `session/projections`。有请求 ID 时先查历史。若已结束就重放原结果，否则在提交前检查目录是否可用。收到 `session/prompt` 的 `accepted` 后仍须通过 `session/wait` 和历史核对目标轮次。 |
 
 新建时由代理生成 `requestId`。若没收到新会话 ID 就断线，先刷新列表核对，重复请求创建可能产生另一条会话。续聊时网页在发送前生成 `requestId`。CLI 和 HTTP 的续聊调用方若要在收到回执前也能重试，应提前指定请求 ID。重试需沿用原生会话 ID、请求 ID 和原文。分支中继承的父会话记录可以阅读，代理不会把它当作本分支的回执。DSH 会从原会话事件恢复已接收的请求 ID。再次收到同一个 ID 时可能仍然返回 `accepted`。如何区分重放、等待输入与失败，见 [DSH 重试与失败](../reference/session-api.md#dsh-重试与失败)。
@@ -105,7 +105,7 @@ SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -agent dsh 
    ```
 
 5. 用下表验证本机能覆盖的异常情况。记录实际使用的 `DSH_HOME`、版本、会话 ID、工作目录、运行入口和结果。发布实验记录时仅引用测试会话与脱敏诊断。
-6. 关闭持有测试会话的 DSH 进程。在放有 `sessionhub.exe` 的目录中打开 PowerShell，按[局域网访问说明](../../README.md#在可信局域网中访问)启动代理。将 `192.168.1.5` 换成这台 Windows 电脑的私有 IP。把 `C:\测试项目` 换成已存在的测试工作区。下例将它配置为唯一可新建会话的项目，选择空闲端口并临时关闭启动邮件。该模式使用明文 HTTP，仅在可信局域网内运行。
+6. 关闭持有测试会话的 DSH 进程。在放有 `sessionhub.exe` 的目录中打开 PowerShell，按[局域网访问说明](../../README.md#在可信局域网中访问)启动代理。将 `192.168.1.5` 换成这台 Windows 电脑的私有 IP。把 `C:\测试项目` 换成已存在的测试工作区。下例将它添加到侧栏，选择空闲端口并临时关闭启动邮件。该模式使用明文 HTTP，仅在可信局域网内运行。
 
    ```powershell
    $previousMail = $env:SESSIONHUB_MAIL_CONFIG
@@ -117,14 +117,15 @@ SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -agent dsh 
    }
    ```
 
-7. 在同一局域网的另一台设备打开终端显示的 `SessionHub LAN at` 网址。在独立登录页输入代理令牌，点击“连接代理”。刷新后检查是否仍已登录。点“新建会话”，在唯一可选项目里发送 `DSH-NEW-C`，记录 C 的原生 ID。打开 A，核对原生 ID 和旧消息，发「请引用会话标记，并在回复中写出 REMOTE-CHECK-A。」检查网页回复，在代理终端按 `Ctrl + C` 释放会话，再次打开 DSH，按 ID 核对 A 只增加了一轮、B 的消息数仍相同，C 单独保存了首轮消息。
+7. 在同一局域网的另一台设备打开终端显示的 `SessionHub LAN at` 网址。在独立登录页输入代理令牌，点击“连接代理”。刷新后检查是否仍已登录。点测试项目旁的“＋”发送 `DSH-NEW-C`，记录 C 的原生 ID。再点全局“新建会话”发送 `DSH-NEW-D`，核对 D 的原生 ID 和创建目录。打开 A，核对原生 ID 和旧消息，发「请引用会话标记，并在回复中写出 REMOTE-CHECK-A。」检查网页回复，在代理终端按 `Ctrl + C` 释放会话，再次打开 DSH，按 ID 核对 A 只增加了一轮、B 的消息数仍相同，C、D 分别保存了自己的首轮消息。
 
 ## 预期结果
 
 | 用例 | 操作 | 通过条件 |
 | --- | --- | --- |
 | 安装前历史 | 在代理安装前由 Windows DSH 桌面端创建 A、B，再从远程网页打开 A。 | A、B 均可列出。A 的原生 ID、原工作目录和旧消息正确，正文未串入 B。 |
-| 从预设项目新建 | 使用 `-project` 指定一个工作区，选择项目并发送 `DSH-NEW-C`。 | 首条消息产生独立的会话 C，起始目录和所选项目一致。网页不会浏览其他目录，A、B 都没有收到这一条。 |
+| 从预设项目新建 | 使用 `-project` 指定一个工作区，点项目旁的“＋”并发送 `DSH-NEW-C`。 | 会话 C 的起始目录和所选项目一致。网页不会浏览其他目录，A、B 都没有收到这一条。 |
+| 独立会话 | 点全局“新建会话”并发送 `DSH-NEW-D`。 | D 位于 `%USERPROFILE%\.sessionhub\dsh\` 下的独立子目录。工作目录变更后仍按创建目录归入“独立会话”。 |
 | 同一条会话续聊 | 用网页向 A 发一次追问，关闭并重新打开 DSH。 | A 的原生 ID 保持不变，原应用中出现一次用户消息和对应回复，B 未收到新消息。 |
 | 切换工作目录 | 在 DSH 中让 A 切换到一个已有子目录，关闭并重开 Host，再按子目录筛选和续聊。 | 列表和发送回执的 `cwd` 指向子目录，列表的 `originalCwd` 保留创建目录。如果当前目录已移除，代理在提交前报错。 |
 | 路径、存储与版本 | 复跑默认目录和自定义 `DSH_HOME`，包括中文或空格路径。在同一数据目录下分别用 Web Host 和代理查看测试会话。 | 代理能列出 Host 返回的会话，并读到对应历史。记录 Host 版本和不兼容项。代理不直接扫描文件，无法单独报告 Host 未列出的损坏记录。 |

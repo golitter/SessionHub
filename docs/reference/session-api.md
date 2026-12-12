@@ -28,7 +28,7 @@
 [连接入口](../../server/internal/gateway/gateway.go)为 `GET /api/v1/connect/{proxyId}/{agent}` 的 WebSocket 升级，使用该来源专用的 Bearer 令牌。认证失败返回 `401`，已有同一来源在线时新连接返回 `409`。连接成功后每 20 秒进行心跳检查，65 秒没有收到对端心跳或应答会关闭连接。本机代理按 1 至 30 秒退避重连。后端只转发[六个业务操作](../../internal/bridge/bridge.go)，不转发浏览器凭据。一次请求只走一个连接，断线后不会在新连接上重放。
 
 - 统一入口的 `GET /projects` 和 `GET /sessions` 附加 `proxies` 数组。每项有 `proxyId`、`name`、`agent`、`online`、可选的 `lastConnectedAt`（Unix 秒）与本次读取的 `error`。离线和无代理都可返回 HTTP 200。并发读取最多等 5 秒，单个来源失败时返回其余结果。在线只表示连接已建立。
-- 项目、会话和 `session.created` 另带 `proxyId`、`proxyName`、`nativeId`。后端按代理、助手、资源类型和原生 ID 生成稳定的全局 ID。后续请求用列表的 `id` 或新建事件的 `sessionId`，不解析、不拼接。历史、排队回执和事件中的 `sessionId` 以及事件的 `params.threadId` 使用全局会话 ID。`turnId`、`requestId` 和 `queueId` 保留原值。历史按需读取，后端数据库不保存会话正文或令牌。
+- 助手、项目、会话和 `session.created` 另带 `proxyId`、`proxyName`、`nativeId`。后端按代理、助手、资源类型和原生 ID 生成稳定的全局 ID。助手的新建标识和列表的 `historyProjectId` 都按项目资源编码。后续请求使用返回的全局 ID，不解析、不拼接。历史、排队回执和事件中的 `sessionId` 以及事件的 `params.threadId` 使用全局会话 ID。`turnId`、`requestId` 和 `queueId` 保留原值。历史按需读取，后端数据库不保存会话正文或令牌。
 - 统一会话列表的 `limit` 为 1 至 1000，默认 25。按在线来源分摊每页条数，每个来源独立翻页，**页内**按更新时间降序排列。可能不足一页，继续以 `nextCursor` 为准。未轮到的来源下页优先。翻页时单个在线来源读取失败，会保留其位置供下次翻页再试一次。再次失败或离线后，从首页刷新即可重新发现。历史仍用所选来源自己的游标。
 - 统一入口限制每个来源的单次列表响应为 8 MiB，单次历史响应为 64 MiB，单条流事件为 16 MiB。历史过大时可减小 `limit` 或用 `view=messages`。单连接最多 32 个并发操作，读取过慢、单个请求积压超过 2 MiB 时中断该请求。
 - 目标缺失或资源类型不符返回 `404`。收到 `503` 且 `code=proxy_offline` 表示请求未发给本机代理。收到 `502 proxy_interrupted` 或流在终态前中断，发送结果可能未知，应核对历史。占用提示、用户确认排队及 DSH 重试 ID 规则与直连相同。
@@ -53,31 +53,43 @@
 
 ## 可选项目与新建会话
 
-`GET /projects` 按启动时的[项目配置](../../README.md#配置可新建会话的项目)顺序返回项目。`id` 是项目标识，`name` 是显示名称，`cwd` 是代理解析出的工作目录。没有配置时返回 `{"projects":[]}`。目录相同的历史会话不会自动增加可选项目。项目配置只用于新建，不会过滤 `GET /sessions`。
+`GET /projects` 返回可新建独立会话的 `assistants` 和按[启动配置](../../README.md#配置可新建会话的项目)排序的可用 `projects`。每次读取会核对预设目录。被移走或替换的目录从结果中暂时移除，原目录恢复后重新列出。单个代理服务一个助手，统一入口合并各在线来源。没有可用项目时 `projects` 为空数组，仍可使用助手入口。旧版代理可能不返回 `assistants`。
 
 ```json
 {
+  "assistants": [
+    {"id":"independent","name":"Codex","agent":"codex","cwd":"","independent":true}
+  ],
   "projects": [
     {"id":"6562b17e5aad7cf31fbead466282239a","name":"demo","agent":"codex","cwd":"/work/demo"}
   ]
 }
 ```
 
-选择项目只打开网页草稿。实际发送首条消息时，用返回的项目 `id` 构造 `POST /projects/{id}/sessions`。使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，只接受非空白 `text`。不传查询参数、路径、原会话 ID 或 `requestId`。
+选择入口只打开网页草稿。发送首条消息时，根据下表选择一个标识，编码为单个路径段并请求 `POST /projects/{id}/sessions`。
+
+| 入口 | `{id}` 取值 | 代理处理方式 |
+| --- | --- | --- |
+| 独立会话 | `GET /projects` 中的 `assistants[].id` | 此时 `cwd` 为空。请求通过校验后，代理在本机用户的 `~/.sessionhub/codex/` 或 `~/.sessionhub/dsh/` 下新建 `YYYYMMDD-24位十六进制随机数` 目录。 |
+| 历史项目“＋” | `GET /sessions` 中的 `sessions[].historyProjectId` | 代理重新查询未按目录筛选的原生列表，核对普通会话和当前目录。代理重启后应重新获取列表。 |
+| 配置项目“＋” | `GET /projects` 中的 `projects[].id` | 代理核对目录仍是启动时指定的目录。相同来源和路径同时存在配置和历史记录时，网页优先使用配置。 |
+
+使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，只接受非空白 `text`。不传查询参数、路径、原会话 ID 或 `requestId`。
 
 ```json
 {"text":"检查项目结构"}
 ```
 
-代理核对项目目录仍是启动时指定的目录，用 Codex 的 `thread/start` 或 DSH 的 `session/create` 创建原生会话，并核对助手实际打开的目录。开始流式响应后，首行的 `session.created` 表明新 ID 已分配。示例中的 `sessionId` 是会话 ID，和请求路径里的项目 ID 用途不同。
+代理用 Codex 的 `thread/start` 或 DSH 的 `session/create` 创建原生会话，核对助手实际打开的目录后发送首条消息。流式响应首行的 `session.created` 表明新 ID 已分配。独立会话带 `independent: true` 和实际的 `cwd`。项目会话省略该标记。
 
 ```json
-{"type":"session.created","sessionId":"new-session","cwd":"/work/demo"}
+{"type":"session.created","sessionId":"new-session","cwd":"/home/demo/.sessionhub/codex/20261213-0123456789abcdef01234567","independent":true}
 ```
 
 - Codex 在同一条 App Server 连接上提交首轮。DSH 的 `session.created` 还包含代理生成的 `requestId`。首轮提交前也可能出现 `turn.error`，需继续读取下文的[发送事件](#直接发送)。
 - 后续发送使用新 `sessionId` 调用 `POST /sessions/{id}/messages`。DSH 首轮结果不确定时，可按[重试约定](#dsh-重试与失败)向该原生会话提交原文和同一请求 ID。
 - 创建接口每次调用都可能新建会话。若在收到 `session.created` 前断线，先刷新列表、核对历史，不要自动重试创建。收到 ID 也不表示首轮已接受或已持久化。
+- 历史项目创建返回 HTTP `502` 或 `504` 且正文含 `"code":"history_check_failed"` 时，代理在核对原生历史时已中止，尚未调用助手创建会话。刷新列表后可手动重试。仅凭 HTTP 状态码无法确认是否已经创建。
 
 ## 列表与历史
 
@@ -95,7 +107,7 @@
 | `view` | 仅用于历史。省略时保留现有轮次结构。`view=messages` 返回轮次 ID、状态、结束时间、错误摘要、用户和助手文字及相关回执 ID，省去工具输出及图片。其他非空值返回 `400`。 |
 | `cursor` | 首页省略。翻页时保留原筛选条件，将同一接口上页的 `nextCursor` 原样作为查询参数值进行 URL 编码。返回 `null` 表示已到末页。列表和历史的游标不可混用。 |
 
-列表项格式如下。时间戳 `updatedAt` 的单位是秒。DSH 切换工作目录后，`cwd` 是当前目录，`originalCwd` 表示不同的创建目录。
+列表项格式如下。时间戳 `updatedAt` 的单位是秒。DSH 切换工作目录后，`cwd` 是当前目录，`originalCwd` 表示不同的创建目录。代理按创建目录识别 DSH 独立会话。独立会话带 `independent: true`，不提供 `historyProjectId`。可在原目录新建的普通历史会话会返回 `historyProjectId`。只读、待升级、保留目录和目录失效的历史记录不会提供该标识。
 
 ```json
 {
@@ -105,6 +117,7 @@
       "agent": "dsh",
       "title": "验证分页",
       "cwd": "/work/demo/src",
+      "historyProjectId": "history-0123456789abcdef0123456789abcdef",
       "originalCwd": "/work/demo",
       "modelProvider": "example",
       "updatedAt": 1720000000
@@ -227,9 +240,9 @@ Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[�
 | `400` / `415` | 参数、正文、分页或请求 ID 无效，或未使用 JSON 媒体类型。 |
 | `401` / `403` | 凭据无效或过期，或连接来源不符合局域网入口限制。 |
 | `404` | 路由或项目 ID 不存在，或 DSH 返回会话不存在。Codex 原生调用的未知会话错误通常按 `502` 返回。 |
-| `409` | 项目目录被替换或不可用、会话忙、写入权被占用、排队确认不匹配、过期或已使用。 |
+| `409` | 独立目录分配失败、项目目录被替换或不可用、会话忙、写入权被占用、排队确认不匹配、过期或已使用。 |
 | `501` | 助手没有提供新建接口，或当前版本不支持排队。 |
-| `502` / `504` | 助手调用失败、回执异常或等待超时。读取子会话时，`502` 且 `code=subagent_unavailable` 表示缺少父会话 ID，或 DSH 无法核实子会话信息或父子关系。可在 DSH 中查看父会话。 |
+| `502` / `504` | 助手调用失败、回执异常或等待超时。历史项目创建前核对失败见 [`history_check_failed`](#可选项目与新建会话)。读取子会话时，`502` 且 `code=subagent_unavailable` 表示缺少父会话 ID，或 DSH 无法核实子会话信息或父子关系。可在 DSH 中查看父会话。 |
 
 代理写 JSON 响应或单条流事件时设置 15 秒写入期限。单次 Codex RPC 或 DSH Host HTTP 请求限时 30 秒。两个助手的直接发送总期限均为 5 分钟。
 
@@ -238,4 +251,4 @@ Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[�
 共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，其中列表请求在直连时最多占 8 秒，在统一后端模式下连同项目和定位查询最多占 12 秒。失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。
 
 - 网页实现见[请求与缓存](../../web/src/api/client.ts)、[流式事件](../../web/src/api/stream.ts)、[前台同步](../../web/src/features/sessions/sync.ts)和[工作区与排队跟踪](../../web/src/stores/workspace.ts)。
-- 代理实现见[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)和 [DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)。
+- 代理实现见[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[工作目录分配和历史复核](../../local-proxy/internal/httpapi/workspaces.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)和 [DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)。
