@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Linux fixture for multi-proxy.cjs. Simulate only the native assistant APIs."""
+
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+for key in ("SESSIONHUB_TOKEN", "SESSIONHUB_PROXY_TOKEN", "SESSIONHUB_MAIL_CONFIG"):
+    assert key not in os.environ, f"unexpected assistant environment key {key}"
+
+worker = os.environ["FIXTURE_WORKER"]
+cwd = os.environ["FIXTURE_PROJECT"]
+home = Path(os.environ["FIXTURE_HOME"])
+store = home / "sessions.json"
+
+
+def read():
+    return json.loads(store.read_text()) if store.exists() else {"same": [["seed", "initial"]]}
+
+
+def save(sessions):
+    # The Codex adapter starts a process for each operation, including concurrent reads.
+    temp = store.with_suffix(".tmp")
+    temp.write_text(json.dumps(sessions))
+    temp.replace(store)
+
+
+def create(sessions, params):
+    assert params["cwd"] == cwd and "fresh" not in sessions
+    sessions["fresh"] = []
+    save(sessions)
+    return "fresh"
+
+
+def blocks(text):
+    return [{"type": "text", "text": text}]
+
+
+def reply(text):
+    return f"{worker} replied to {text}"
+
+
+def turn(n, text):
+    return {
+        "id": f"t{n}",
+        "status": "completed",
+        "items": [
+            {"type": "userMessage", "content": blocks(text)},
+            {"type": "agentMessage", "text": reply(text)},
+        ],
+    }
+
+
+def emit(**message):
+    print(json.dumps(message), flush=True)
+
+
+def codex():
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request["method"]
+        if method == "initialized":
+            continue
+        sessions = read()
+        p = request.get("params", {})
+        sid = p.get("threadId")
+        rid = request["id"]
+        if method == "initialize":
+            result = {}
+        elif method == "thread/list":
+            result = {"data": [{"id": i, "name": f"{worker} {i}", "cwd": cwd} for i in sessions]}
+        elif method == "thread/turns/list":
+            turns = [turn(n, text) for n, (text, _) in enumerate(sessions[sid])]
+            result = {"data": turns[::-1]}
+        elif method in ("thread/start", "thread/resume"):
+            if method == "thread/start":
+                sid = create(sessions, p)
+            elif (home / "busy").exists():
+                emit(
+                    id=rid,
+                    error={"code": -32600, "message": f"thread {sid} already has an active writer"},
+                )
+                continue
+            result = {"thread": {"id": sid, "cwd": cwd}}
+        elif method == "thread/queue/add":
+            with (home / "queued").open("a") as log:
+                print(sid, p["input"][0]["text"], file=log)
+            result = {"queuedSubmission": {"id": "receipt", **p}}
+        elif method == "turn/start":
+            text = p["input"][0]["text"]
+            answer = turn(len(sessions[sid]), text)
+            sessions[sid].append([text, None])
+            save(sessions)
+            emit(id=rid, result={"turn": {"id": answer["id"]}})
+            if text == "disconnect":
+                # Wait for the proxy to close stdio after accepting the prompt.
+                sys.stdin.readline()
+                return
+            ids = {"threadId": sid, "turnId": answer["id"]}
+            emit(method="item/completed", params={**ids, "item": answer["items"][1]})
+            emit(method="turn/completed", params={**ids, "turn": answer})
+            continue
+        else:
+            raise ValueError(method)
+        emit(id=rid, result=result)
+
+
+def records(rows):
+    result = []
+
+    def event(kind, **data):
+        result.append({"event": {"type": kind, "seq": len(result) + 1, "data": data}})
+
+    for n, (text, rid) in enumerate(rows, 1):
+        event("turn/start", turn=n)
+        event("user/message", source={"kind": "user", "rpcId": rid}, content=blocks(text))
+        event("assistant/message", message={"content": blocks(reply(text))})
+        event("turn/end", reason={"kind": "completed"})
+    return result
+
+
+def dsh(method, p):
+    sessions = read()
+    sid = p.get("address", p).get("sessionId")
+    if method == "session/list":
+        return {
+            "items": [
+                {
+                    "sessionId": i,
+                    "cwd": cwd,
+                    "projections": {"kind": "sequenced", "values": {"title": f"{worker} {i}"}},
+                }
+                for i in sessions
+            ]
+        }
+    if method == "session/events":
+        return {"records": records(sessions[sid]), "hasMore": False}
+    if method == "session/projections":
+        return {"kind": "sequenced", "values": {}}
+    if method == "session/create":
+        return {"sessionId": create(sessions, p)}
+    if method == "session/prompt":
+        sessions[sid].append([p["content"][0]["text"], p["requestId"]])
+        save(sessions)
+        return {"accepted": True}
+    if method == "session/wait":
+        return {"reason": "idle"}
+    raise ValueError(method)
+
+
+class Host(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(303)
+        self.send_header("Set-Cookie", "fixture=ok; Path=/")
+        self.send_header("Location", "/")
+        self.end_headers()
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        result = dsh(request["method"], request["payload"]["args"].get("request", {}))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(
+            json.dumps({"rpcId": request["rpcId"], "result": {"ok": True, "value": result}}).encode()
+        )
+
+
+if sys.argv[1] == "app-server":
+    codex()
+else:
+    assert "web" in sys.argv
+    with HTTPServer(("127.0.0.1", 0), Host) as host:
+        print(f"dsh web: http://127.0.0.1:{host.server_port}/?fixture=test", flush=True)
+        host.serve_forever()
