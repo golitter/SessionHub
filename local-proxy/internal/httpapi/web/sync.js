@@ -1,6 +1,6 @@
 import { historyRows, missingOutcome } from "./messages.js";
 
-// Keep just the newest turn as an anchor. A second client can append turns
+// Only the newest turn needs a full comparison. A second client can append turns
 // or finish the last one. Older pages, text selections and copy controls stay
 // intact; tool outputs and images are not retained for change detection.
 function stamp(turn) {
@@ -12,11 +12,23 @@ function stamp(turn) {
   return JSON.stringify([turn.status, turn.completedAt, turn.errorCode, turn.error?.message, messages]);
 }
 
+// A live cursor can overlap an earlier page when the history changes.
+function unseen(turns, ids) {
+  return turns.filter(turn => {
+    if (!turn.id) return true;
+    if (ids.has(turn.id)) return false;
+    ids.add(turn.id);
+    return true;
+  });
+}
+
 export function transcript(log, scroll) {
   let latest;
+  const rendered = new Set();
+  const replays = new Map();
   const local = [];
   function append(session, turns) {
-    const [last, ...older] = turns;
+    const [last, ...older] = unseen(turns, rendered);
     if (!last) return;
     log.querySelector(":scope > p")?.remove();
     if (older.length) log.append(historyRows(session, older));
@@ -30,9 +42,18 @@ export function transcript(log, scroll) {
   return {
     reset(session, turns = []) {
       latest = null;
+      rendered.clear();
+      replays.clear();
       local.length = 0;
       log.replaceChildren();
       append(session, turns);
+    },
+    prepend(session, turns) {
+      for (const { id } of turns) {
+        for (const node of replays.get(id) || []) node.remove();
+        replays.delete(id);
+      }
+      log.prepend(historyRows(session, unseen(turns, rendered)));
     },
     submitted(id, nodes) {
       // A DSH retry can replay a turn we already saw in progress. Replace
@@ -42,15 +63,27 @@ export function transcript(log, scroll) {
         latest = { id, nodes, replay: true };
         return;
       }
+      // DSH IDs use the turn/start sequence. An old result can be replayed
+      // even after newer turns. Retain it until its original page is loaded.
+      if (/^dsh-\d+$/.test(id) && /^dsh-\d+$/.test(latest?.id) &&
+          BigInt(id.slice(4)) < BigInt(latest.id.slice(4))) {
+        if (rendered.has(id) || replays.has(id)) {
+          for (const node of nodes) node.remove();
+        } else {
+          replays.set(id, nodes);
+        }
+        return;
+      }
       // Keep the history anchor in case another client also added turns.
       local.push({ id, nodes });
     },
     get running() { return !!latest?.running; },
-    async refresh(session, readPage, setCursor) {
-      let page = await readPage("?limit=3");
-      const turns = [...page.turns];
+    get pending() { return local.length > 0 || !!latest?.replay; },
+    async refresh(session, page, readPage, setCursor) {
+      const fetched = new Set();
+      const turns = unseen(page.turns, fetched);
       const anchor = latest?.id || local[0]?.id;
-      if (!turns.length && !anchor) return false;
+      if (!turns.length && !anchor) return;
       const seen = new Set();
       let overlap = anchor ? turns.findIndex(t => t.id === anchor) : turns.length;
       // A tab may have been hidden through many turns. Bridge the gap before
@@ -58,43 +91,56 @@ export function transcript(log, scroll) {
       while (overlap < 0 && page.nextCursor && !seen.has(page.nextCursor)) {
         seen.add(page.nextCursor);
         page = await readPage("?" + new URLSearchParams({ cursor: page.nextCursor }));
-        turns.push(...page.turns);
-        overlap = turns.findIndex(t => t.id === anchor);
+        turns.push(...unseen(page.turns, fetched));
+        if (fetched.has(anchor)) overlap = turns.findIndex(t => t.id === anchor);
+      }
+      if (overlap < 0 && page.nextCursor) return;
+      const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+      const newest = !latest || overlap < 0 ? turns : turns.slice(0, overlap);
+      const hadLocal = local.length > 0;
+      if (hadLocal) {
+        const completed = new Set(newest.filter(t => t.status === "completed").map(t => t.id));
+        // A just-completed local turn may take time to reach the reader.
+        // Codex can also revert it. Require two snapshots at least one idle
+        // interval apart before accepting its absence as a rollback.
+        let waiting = false;
+        for (const entry of local) {
+          if (!entry.id || completed.has(entry.id)) continue;
+          if (session.agent !== "codex" || fetched.has(entry.id)) {
+            entry.missingSince = undefined;
+            waiting = true;
+          } else {
+            entry.missingSince ??= Date.now();
+            if (Date.now() - entry.missingSince < 8000) waiting = true;
+          }
+        }
+        if (waiting) return;
       }
       if (overlap < 0) {
-        // A native rollback can remove the anchor. Only replace the view
-        // after reaching the end, never while a local reply awaits writeback.
-        if (page.nextCursor || local.length || latest?.replay) return false;
-        const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+        // Rebuild after a native rollback only with a complete history
+        // and after all locally submitted turns are accounted for.
+        if (latest?.replay) return;
         setCursor(null);
         this.reset(session, turns);
         if (pinned) scroll.scrollTop = scroll.scrollHeight;
-        return true;
+        return { turns, changed: true };
       }
-      if (latest?.replay && turns[overlap].status !== "completed") return false;
-      if (!latest) {
-        setCursor(page.nextCursor);
-        overlap = turns.length;
+      if (latest?.replay && turns[overlap].status !== "completed") return;
+      if (!latest) setCursor(page.nextCursor);
+      for (const entry of local) {
+        for (const node of entry.nodes) node.remove();
       }
-      const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-      const newest = turns.slice(0, overlap);
-      if (local.length) {
-        const completed = new Set(newest.filter(t => t.status === "completed").map(t => t.id));
-        if (local.some(t => t.id && !completed.has(t.id))) return false;
-        for (const entry of local) {
-          for (const node of entry.nodes) node.remove();
-        }
-        local.length = 0;
-      }
+      local.length = 0;
       const changed = latest && stamp(turns[overlap]) !== latest.stamp;
-      if (!changed && !newest.length) return false;
+      if (!changed && !newest.length) return { turns, changed: hadLocal };
       if (changed) {
+        rendered.delete(latest.id);
         for (const node of latest.nodes) node.remove();
         newest.push(turns[overlap]);
       }
       append(session, newest);
       if (pinned) scroll.scrollTop = scroll.scrollHeight;
-      return true;
+      return { turns, changed: true };
     },
   };
 }

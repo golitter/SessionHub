@@ -2,7 +2,7 @@ import { foregroundSync, transcript } from "./sync.js";
 import { setupLogin, webHeaders } from "./login.js";
 import { examples } from "./examples.js";
 import { rememberSession, restoreSession } from "./position.js";
-import { el, icon, agentName, historyRows, missingOutcome, userMessage, assistant, readReply } from "./messages.js";
+import { el, icon, agentName, missingOutcome, userMessage, assistant, readReply } from "./messages.js";
 
 const $ = id => document.getElementById(id);
 const mobile = matchMedia("(max-width: 800px)");
@@ -336,11 +336,6 @@ function applyList(page, cursor, passive = false) {
 let lastListRead = 0;
 async function refreshVisible(signal, immediate) {
   const selected = current;
-  const read = async path => {
-    const page = await request(path, signal);
-    signal.throwIfAborted();
-    return page;
-  };
   const refreshList = async () => {
     const page = await withReadBudget(signal, 8000, child => request("/sessions", child));
     signal.throwIfAborted();
@@ -361,14 +356,7 @@ async function refreshVisible(signal, immediate) {
     }
   }
   if (selected && !selected.projectId && !missingSession && !message.disabled) {
-    const path = "/sessions/" + encodeURIComponent(selected.id) + "/history";
-    const changed = await timeline.refresh(selected, async query => {
-      const page = await read(path + query + "&view=messages");
-      if (page.sessionId !== selected.id) throw new Error("会话不匹配");
-      reconcileDraft(page.turns);
-      return page;
-    }, setHistoryCursor);
-    if (changed && !log.childElementCount) log.append(el("p", "", "暂无文字消息"));
+    const changed = await mergeRecent(selected, signal);
     if (changed && !listDue) await refreshList();
   }
   if (listFailure) throw listFailure;
@@ -498,6 +486,7 @@ function welcome() {
 }
 
 function renderHeader() {
+  message.placeholder = current?.projectId ? "输入第一条消息…" : "输入消息，继续对话…";
   $("title").textContent = current?.title || current?.id || "暂无会话";
   $("workspace").textContent = current ? folder(current) : "";
   $("workspace").title = current?.cwd || "";
@@ -536,7 +525,6 @@ function select(session, missing = false, remember = true) {
   $("composer").hidden = !connected || !session;
   $("reload").hidden = !connected || !session || !!session.projectId;
   message.value = drafts.get(session?.id)?.text || "";
-  message.placeholder = session?.projectId ? "输入第一条消息…" : "输入消息，继续对话…";
   message.disabled = !connected || !session;
   updateSend();
   renderProjects();
@@ -582,20 +570,18 @@ function reconcileDraft(turns) {
 // a reply to this page based on text alone, or retry a missing receipt.
 function reconcileQueue(turns) {
   const pending = queued.get(current.id);
-  if (!pending) return false;
+  if (!pending) return;
   const match = turns.find(t => t.items?.some(item =>
     item.type === "userMessage" && item.clientId === pending.requestId && item.content?.[0]?.text === pending.text
   ));
-  if (!match) return false;
+  if (!match) return;
   if (pending.uncertain && message.value === pending.text) {
     message.value = "";
     drafts.delete(current.id);
   }
   pending.uncertain = false;
   pending.started = true;
-  if (!match.status || match.status === "inProgress" || missingOutcome(current, match)) return false;
-  queued.delete(current.id);
-  return true;
+  if (match.status && match.status !== "inProgress" && !missingOutcome(current, match)) queued.delete(current.id);
 }
 
 function scheduleQueueCheck() {
@@ -621,6 +607,25 @@ function setHistoryCursor(cursor) {
   $("older").hidden = !cursor;
 }
 
+// Reuse a queue check or manual refresh as the first page. Only reconcile
+// receipts after the entire gap has been read and rendered successfully.
+async function mergeRecent(session, signal, first) {
+  const path = "/sessions/" + encodeURIComponent(session.id) + "/history";
+  const read = async query => {
+    const page = await request(path + query + "&view=messages", signal);
+    signal.throwIfAborted();
+    if (page.sessionId !== session.id) throw new Error("会话不匹配，请刷新列表");
+    return page;
+  };
+  const update = await timeline.refresh(session, first || await read("?limit=3"), read, setHistoryCursor);
+  signal.throwIfAborted();
+  if (!update) return false;
+  reconcileQueue(update.turns);
+  reconcileDraft(update.turns);
+  if (!log.childElementCount) log.append(el("p", "", "暂无文字消息"));
+  return update.changed;
+}
+
 async function loadHistory(cursor, background = false) {
   if (!connected || !current || current.projectId) return;
   clearTimeout(queueTimer);
@@ -638,24 +643,22 @@ async function loadHistory(cursor, background = false) {
   updateSend();
   if (!background) alertIn($("notice"));
   try {
-    // Only read a few recent turns while waiting, then load the normal page
-    // once the matching reply is present.
     const query = background ? "?limit=3" : pageQuery(cursor);
     const page = await request("/sessions/" + encodeURIComponent(current.id) + "/history" + query, task.signal);
     if (task.signal.aborted) return;
     if (page.sessionId !== current.id) throw new Error("会话不匹配，请刷新列表");
-    const delivered = reconcileQueue(page.turns);
-    if (background) {
-      if (delivered) return loadHistory();
+    if (background || (!initial && !cursor && (pending || timeline.pending))) {
+      await mergeRecent(current, task.signal, page);
       return;
     }
     const height = scroll.scrollHeight;
     if (cursor) {
       log.querySelector(":scope > p")?.remove();
-      log.prepend(historyRows(current, page.turns));
+      timeline.prepend(current, page.turns);
     } else {
       timeline.reset(current, page.turns);
     }
+    reconcileQueue(page.turns);
     reconcileDraft(page.turns);
     if (!log.childElementCount) log.append(el("p", "", "暂无文字消息"));
     setHistoryCursor(page.nextCursor);
