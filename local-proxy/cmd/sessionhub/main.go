@@ -25,7 +25,7 @@ import (
 
 const usage = `SessionHub local session proxy
 
-  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP]
+  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP] [-project DIR ...]
   sessionhub list [-cwd DIR] [-limit N] [-cursor CURSOR]
   sessionhub history [-limit N] [-cursor CURSOR] SESSION_ID
   sessionhub send [-request-id ID] SESSION_ID "MESSAGE"
@@ -34,6 +34,7 @@ const usage = `SessionHub local session proxy
   Use -codex EXE or -dsh EXE before positional arguments.
   Only DSH supports -request-id. Reuse it with the same message on retry.
   -lan adds a private IP on the same port. Use HTTP only on a trusted LAN.
+  Repeat -project to allow starting sessions in specific directories.
   serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.
   Optional Agently Mail startup notifications use sessionhub/startup-mail.json
   in your user config directory. SESSIONHUB_MAIL_CONFIG accepts an absolute path or off.`
@@ -68,7 +69,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	var page session.PageOptions
 	var listen, lanIP, cwd string
+	var projectDirs []string
+	var projects []httpapi.Project
 	if command == "serve" {
+		flags.Func("project", "allowed directory for new sessions (repeatable)", func(dir string) error {
+			projectDirs = append(projectDirs, dir)
+			return nil
+		})
 		flags.StringVar(&listen, "listen", "127.0.0.1:3210", "loopback IP and port")
 		flags.Func("lan", "also listen on this private IP on a trusted LAN", func(value string) error {
 			ip := net.ParseIP(value)
@@ -100,6 +107,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		host, _, err := net.SplitHostPort(listen)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
 			return errors.New("-listen requires a loopback IP address and port, for example 127.0.0.1:3210")
+		}
+		projects, err = httpapi.ConfigureProjects(*agent, projectDirs)
+		if err != nil {
+			return err
 		}
 	case "list":
 		if len(positionals) != 0 || page.Limit < 1 {
@@ -144,7 +155,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var err error
 	switch command {
 	case "serve":
-		return serve(ctx, adapter, listen, lanIP, stderr, hostExit)
+		return serve(ctx, adapter, listen, lanIP, stderr, hostExit, projects...)
 	case "list":
 		result, err = adapter.ListSessions(ctx, cwd, page)
 	case "history":
@@ -173,7 +184,7 @@ func privateClients(next http.Handler) http.Handler {
 	})
 }
 
-func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, stderr io.Writer, hostExit <-chan error) error {
+func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, stderr io.Writer, hostExit <-chan error, projects ...httpapi.Project) error {
 	token := os.Getenv("SESSIONHUB_TOKEN")
 	generated := token == ""
 	if generated {
@@ -208,7 +219,7 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 		login, code, mailErr = httpapi.NewMailLogin()
 	}
 	// Both addresses share the write lock and the one-time login.
-	handler := httpapi.NewHandlerWithMailLogin(adapter, token, login)
+	handler := httpapi.NewHandlerWithMailLogin(adapter, token, login, projects...)
 	if lanIP != "" {
 		handler = privateClients(handler)
 	}

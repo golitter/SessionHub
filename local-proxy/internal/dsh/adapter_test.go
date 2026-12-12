@@ -97,6 +97,29 @@ func TestListUsesCurrentDirectoryAfterChange(t *testing.T) {
 	}
 }
 
+func TestStartSessionChecksNewDirectoryBeforeFirstPrompt(t *testing.T) {
+	cwd, other := t.TempDir(), t.TempDir()
+	path, _ := json.Marshal(cwd)
+	create := rpcStep{"session/create", `"cwd":` + string(path), `{"sessionId":"a"}`}
+	a := adapterFor(t, create, withDirectory(cwd, other))
+	if err := a.StartSession(context.Background(), cwd, "第一条", func(session.Event) error { t.Fatal("incorrect directory"); return nil }); err == nil {
+		t.Fatal("accepted session in an unexpected directory")
+	}
+	a = adapterFor(t, create, listed(cwd), rpcStep{"session/prompt", `"text":"第一条"`, `{"accepted":true}`})
+	var events []session.Event
+	err := a.StartSession(context.Background(), cwd, "第一条", func(event session.Event) error {
+		events = append(events, event)
+		if event.Type == "turn.accepted" {
+			return io.ErrClosedPipe
+		}
+		return nil
+	})
+	if !errors.Is(err, io.ErrClosedPipe) || len(events) != 2 || events[0].Type != "session.created" || events[0].Cwd != cwd ||
+		events[0].SessionID != "a" || events[0].RequestID == "" || events[1].RequestID != events[0].RequestID {
+		t.Fatalf("unexpected first turn %v %+v", err, events)
+	}
+}
+
 func TestSendUsesCurrentDirectory(t *testing.T) {
 	original, current := t.TempDir(), t.TempDir()
 	for _, kind := range []string{"sequenced", "cached"} {

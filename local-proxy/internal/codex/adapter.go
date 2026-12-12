@@ -117,6 +117,37 @@ func (a Adapter) ReadSessionHistory(ctx context.Context, sessionID string, page 
 	return session.HistoryPage{SessionID: sessionID, Turns: result.Data, NextCursor: result.NextCursor}, nil
 }
 
+func (a Adapter) StartSession(ctx context.Context, cwd, text string, emit func(session.Event) error) error {
+	if !filepath.IsAbs(cwd) || strings.TrimSpace(text) == "" {
+		return fmt.Errorf("%w: project directory and first message are required", session.ErrInvalid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, turnTimeout)
+	defer cancel()
+	connection, err := a.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer connection.close()
+
+	var created struct {
+		Thread thread `json:"thread"`
+	}
+	if err := connection.call(ctx, "thread/start", map[string]string{"cwd": cwd}, &created, nil); err != nil {
+		return err
+	}
+	if strings.TrimSpace(created.Thread.ID) == "" {
+		return errors.New("Codex did not return a new session ID")
+	}
+	if err := session.CheckProject(cwd, created.Thread.Cwd); err != nil {
+		return err
+	}
+	if err := emit(session.Event{Type: "session.created", SessionID: created.Thread.ID, Cwd: cwd}); err != nil {
+		return err
+	}
+	// A blank thread may not have a persisted rollout until its first turn.
+	return connection.startTurn(ctx, created.Thread, text, emit)
+}
+
 // SendSessionMessage resumes an existing Codex session and starts a turn with text.
 // It emits events until the turn finishes, the request is canceled, or an error occurs.
 func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string, emit func(session.Event) error) error {
@@ -148,6 +179,11 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 		return errors.New("Codex returned a different session ID")
 	}
 
+	return connection.startTurn(ctx, resumed.Thread, text, emit)
+}
+
+func (connection *client) startTurn(ctx context.Context, target thread, text string, emit func(session.Event) error) error {
+	sessionID := target.ID
 	var early []message
 	var started struct {
 		Turn turn `json:"turn"`
@@ -164,7 +200,7 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := emit(session.Event{Type: "turn.accepted", SessionID: sessionID, TurnID: started.Turn.ID, Cwd: resumed.Thread.Cwd}); err != nil {
+	if err := emit(session.Event{Type: "turn.accepted", SessionID: sessionID, TurnID: started.Turn.ID, Cwd: target.Cwd}); err != nil {
 		return err
 	}
 	for {
@@ -175,6 +211,7 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 		if len(early) > 0 {
 			msg, early = early[0], early[1:]
 		} else {
+			var err error
 			msg, err = connection.next(ctx)
 			if err != nil {
 				return fmt.Errorf("wait for Codex turn: %w", err)

@@ -20,35 +20,44 @@ import (
 const responseWriteTimeout = 15 * time.Second
 
 type api struct {
-	adapter session.Adapter
-	mu      sync.Mutex
-	active  map[string]bool
-	offers  map[string]queueOffer
+	adapter  session.Adapter
+	projects []Project
+	mu       sync.Mutex
+	active   map[string]bool
+	offers   map[string]queueOffer
 }
 
 func NewHandler(adapter session.Adapter, token string) http.Handler {
 	return NewHandlerWithMailLogin(adapter, token, nil)
 }
 
-func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailLogin) http.Handler {
-	api := &api{adapter: adapter, active: make(map[string]bool), offers: make(map[string]queueOffer)}
+func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailLogin, projects ...Project) http.Handler {
+	api := &api{adapter: adapter, projects: append([]Project{}, projects...), active: make(map[string]bool), offers: make(map[string]queueOffer)}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/projects", api.listProjects)
+	mux.HandleFunc("POST /api/v1/projects/{id}/sessions", api.start)
 	mux.HandleFunc("GET /api/v1/sessions", api.list)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/history", api.history)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", api.send)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/queue", api.enqueue)
 	authorization := []byte("Bearer " + token)
+	browsers := newBrowserSessions(login)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if serveWeb(w, r) {
 			return
 		}
 		auth := r.Header.Get("Authorization")
+		master := token != "" && subtle.ConstantTimeCompare([]byte(auth), authorization) == 1
+		if token != "" && r.URL.Path == "/api/v1/browser-session" {
+			browsers.handle(w, r, master)
+			return
+		}
 		if login != nil && token != "" && r.URL.Path == "/api/v1/mail-login" {
 			login.handle(w, r, auth)
 			return
 		}
-		if token == "" || (subtle.ConstantTimeCompare([]byte(auth), authorization) != 1 && !login.valid(auth)) {
+		if token == "" || !(master || login.valid(auth) || (auth == "" && browsers.valid(r))) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "a SessionHub bearer token is required")
 			return
@@ -130,7 +139,31 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 	if input == nil {
 		return
 	}
-	sessionID, requestID := input.sessionID, input.requestID
+	id, requestID := input.sessionID, input.requestID
+	reserved := a.reserve(input, false)
+	reader, canReplay := a.adapter.(session.CompletedReplayer)
+	if reserved {
+		defer a.release(id)
+	} else if !canReplay || requestID == nil {
+		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
+		return
+	}
+	err := streamTurn(w, r, id, func(emit func(session.Event) error) error {
+		if !reserved {
+			return reader.ReplaySessionMessage(r.Context(), id, input.text, *requestID, emit)
+		}
+		return session.Send(r.Context(), a.adapter, id, input.text, requestID, emit)
+	})
+	if errors.Is(err, session.ErrActiveWriter) {
+		a.offerQueue(w, input, err)
+	} else if err != nil {
+		writeResult(w, nil, err)
+	}
+}
+
+// Only pre-stream errors can still change the HTTP status. Once a native
+// session ID is known, failures belong to that session's event stream.
+func streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, send func(func(session.Event) error) error) error {
 	encoder := json.NewEncoder(w)
 	controller := http.NewResponseController(w)
 	var streaming, terminal bool
@@ -148,6 +181,11 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		if !streaming {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			streaming = true
+			if sessionID == "" {
+				sessionID = event.SessionID
+			}
+		}
+		if event.RequestID != "" {
 			acceptedID = event.RequestID
 		}
 		if writeErr = encoder.Encode(event); writeErr != nil {
@@ -167,26 +205,15 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		}
 		return writeErr
 	}
-	var err error
-	if a.reserve(input, false) {
-		defer a.release(sessionID)
-		err = session.Send(r.Context(), a.adapter, sessionID, input.text, requestID, emit)
-	} else if reader, ok := a.adapter.(session.CompletedReplayer); ok && requestID != nil {
-		err = reader.ReplaySessionMessage(r.Context(), sessionID, input.text, *requestID, emit)
-	} else {
-		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
-		return
-	}
+	err := send(emit)
 	if err == nil || terminal || writeErr != nil || r.Context().Err() != nil {
-		return
+		return nil
 	}
-	if streaming {
-		_ = emit(session.Event{Type: "turn.error", SessionID: sessionID, RequestID: acceptedID, Message: err.Error(), Terminal: true})
-	} else if errors.Is(err, session.ErrActiveWriter) {
-		a.offerQueue(w, input, err)
-	} else {
-		writeResult(w, nil, err)
+	if !streaming {
+		return err
 	}
+	_ = emit(session.Event{Type: "turn.error", SessionID: sessionID, RequestID: acceptedID, Message: err.Error(), Terminal: true})
+	return nil
 }
 
 func (a *api) reserve(input *messageInput, confirmQueue bool) bool {

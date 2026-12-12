@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// Only these static files are public. The browser uses the existing bearer
-// token API for all session data, including the first list request.
+// Only these static files are public. Session and project data require login.
 //
 //go:embed web/index.html web/*.js web/app.css web/logo.svg
 var web embed.FS

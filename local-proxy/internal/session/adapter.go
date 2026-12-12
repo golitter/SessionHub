@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -29,6 +31,26 @@ type Adapter interface {
 	// marks the event carrying the final outcome as Terminal and may also
 	// return an error for a failed turn.
 	SendSessionMessage(ctx context.Context, sessionID, text string, emit func(Event) error) error
+}
+
+// Creator opens a fresh native session and sends its first message on the
+// same connection. Emit session.created before submitting any user input.
+type Creator interface {
+	StartSession(ctx context.Context, cwd, text string, emit func(Event) error) error
+}
+
+// CheckProject confirms the native agent opened the selected directory,
+// including when it normalizes drive letters or filesystem aliases.
+func CheckProject(requested, actual string) error {
+	if !filepath.IsAbs(requested) || !filepath.IsAbs(actual) {
+		return errors.New("the agent did not confirm an absolute project directory")
+	}
+	want, err := os.Stat(requested)
+	got, otherErr := os.Stat(actual)
+	if err != nil || otherErr != nil || !want.IsDir() || !os.SameFile(want, got) {
+		return errors.New("the agent did not open the selected project directory")
+	}
+	return nil
 }
 
 // AgentEnvironment strips proxy credentials and notification settings from

@@ -112,16 +112,26 @@ func TestWebHostRoundTrip(t *testing.T) {
 	}
 	discard := func(session.Event) error { return nil }
 	seed := open()
+	projects, err := httpapi.ConfigureProjects("dsh", []string{cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := httpapi.NewHandlerWithMailLogin(seed, "sessionhub-test", nil, projects...)
 	create := func(text string) string {
 		t.Helper()
-		var created struct {
-			SessionID string `json:"sessionId"`
-		}
-		if err := seed.call(ctx, "session/create", map[string]string{"cwd": cwd}, &created); err != nil {
-			t.Fatal(err)
-		}
-		if err := seed.SendSessionMessage(ctx, created.SessionID, text, discard); err != nil {
-			t.Fatal(err)
+		body, _ := json.Marshal(map[string]string{"text": text})
+		req := httptest.NewRequest("POST", "/api/v1/projects/"+projects[0].ID+"/sessions", bytes.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer sessionhub-test")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		var created, accepted session.Event
+		dec := json.NewDecoder(bytes.NewReader(res.Body.Bytes()))
+		if res.Code != 200 || dec.Decode(&created) != nil || dec.Decode(&accepted) != nil ||
+			created.Type != "session.created" || created.SessionID == "" || created.Cwd != projects[0].Cwd ||
+			accepted.Type != "turn.accepted" || accepted.SessionID != created.SessionID ||
+			!strings.Contains(res.Body.String(), `"method":"turn/completed"`) {
+			t.Fatalf("create: %d %s", res.Code, res.Body.String())
 		}
 		return created.SessionID
 	}

@@ -10,6 +10,27 @@ import (
 	"testing"
 )
 
+func TestServeRequiresConfiguredDirectoriesBeforeDSHLaunch(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	missing := filepath.Join(first, "missing.exe")
+	for _, dirs := range [][]string{{""}, {missing}, {"main.go"}, {first, first + string(filepath.Separator)}, {first, second}} {
+		var output bytes.Buffer
+		args := []string{"serve", "-agent", "dsh", "-dsh", missing}
+		for _, dir := range dirs {
+			args = append(args, "-project", dir)
+		}
+		err := run(context.Background(), args, &output, &output)
+		var lookup *exec.Error
+		if dirs[len(dirs)-1] == second {
+			if !errors.As(err, &lookup) || lookup.Name != missing {
+				t.Errorf("valid projects should reach DSH startup, got %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "-project") || strings.Contains(err.Error(), "not defined") {
+			t.Errorf("expected invalid project %v to fail before opening a Host, got %v", dirs, err)
+		}
+	}
+}
+
 func TestDSHSelection(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "未安装 DSH", "dsh.exe")
 	for _, args := range [][]string{

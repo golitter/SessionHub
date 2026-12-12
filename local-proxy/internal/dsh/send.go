@@ -6,11 +6,45 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"sessionhub/local-proxy/internal/session"
 )
+
+func (a *Adapter) StartSession(ctx context.Context, cwd, text string, emit func(session.Event) error) error {
+	if !filepath.IsAbs(cwd) || strings.TrimSpace(text) == "" {
+		return fmt.Errorf("%w: project directory and first message are required", session.ErrInvalid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	requestID, err := newID()
+	if err != nil {
+		return err
+	}
+	var created struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := a.call(ctx, "session/create", map[string]string{"cwd": cwd}, &created); err != nil {
+		return err
+	}
+	id := created.SessionID
+	if strings.TrimSpace(id) == "" {
+		return errors.New("DSH did not return a new session ID")
+	}
+	actual, err := a.workingDirectory(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := session.CheckProject(cwd, actual); err != nil {
+		return err
+	}
+	if err := emit(session.Event{Type: "session.created", SessionID: id, Cwd: cwd, RequestID: requestID}); err != nil {
+		return err
+	}
+	return a.runTurn(ctx, id, cwd, text, requestID, turn{}, emit)
+}
 
 func (a *Adapter) SendSessionMessage(ctx context.Context, id, text string, emit func(session.Event) error) error {
 	return a.send(ctx, id, text, nil, false, emit)
@@ -52,12 +86,16 @@ func (a *Adapter) send(ctx context.Context, id, text string, suppliedID *string,
 		return err
 	}
 
+	if readOnly && !result.finished() {
+		return session.ErrBusy
+	}
+	return a.runTurn(ctx, id, cwd, text, requestID, result, emit)
+}
+
+func (a *Adapter) runTurn(ctx context.Context, id, cwd, text, requestID string, result turn, emit func(session.Event) error) error {
 	// A finished request needs neither a writer nor an idle session.
 	replay := result.finished()
 	if !replay {
-		if readOnly {
-			return session.ErrBusy
-		}
 		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
 			return fmt.Errorf("DSH working directory is unavailable: %q", cwd)
 		}
@@ -69,6 +107,7 @@ func (a *Adapter) send(ctx context.Context, id, text string, suppliedID *string,
 		return err
 	}
 	if !replay {
+		var err error
 		result, err = a.waitForTurn(ctx, id, requestID, text)
 		if err != nil {
 			return err

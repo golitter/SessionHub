@@ -1,17 +1,52 @@
 # SessionHub 会话 HTTP 接口
 
-基础路径为 `/api/v1`，例如下表中的 `POST /mail-login` 对应 `POST /api/v1/mail-login`。每个代理进程只服务一个助手，默认使用 Codex。连接到同一助手和数据目录的多个进程可能看到同一批原生会话。登录码、临时令牌、排队确认和代理的并发写入限制按进程管理。启动方法见 [README](../../README.md#启动本地-http-接口)。
+基础路径为 `/api/v1`，例如下表中的 `POST /mail-login` 对应 `POST /api/v1/mail-login`。每个代理进程只服务一个助手，默认使用 Codex。连接到同一助手和数据目录的多个进程可能看到同一批原生会话。浏览器登录、登录码、临时令牌、排队确认和代理的并发写入限制按进程管理。启动方法见 [README](../../README.md#启动本地-http-接口)。
 
 ## 登录与连接
 
-网页首页和静态资源可直接打开，未连接时展示内置示例。读取或写入会话时，在请求头传 `Authorization: Bearer TOKEN`，其中 `TOKEN` 为该进程的主令牌或兑换到的临时令牌。令牌不放在 URL 中。代理使用 HTTP，局域网访问仅适用于可信网络。
+网页首页和静态资源可直接打开。未登录时显示登录页，可主动选择浏览只读示例。项目和会话数据均需登录。凭据不放在 URL 中。代理使用 HTTP，局域网访问仅适用于可信网络。
+
+内嵌网页向同一来源的 `/browser-session` 和后续业务请求添加 `X-SessionHub: web`。若请求带有 `Origin`，它必须与代理来源一致。若带有 `Sec-Fetch-Site`，值必须为 `same-origin`。浏览器通过 Cookie 恢复登录。其他客户端可直接在项目和会话请求头传 `Authorization: Bearer TOKEN`，其中 `TOKEN` 为主令牌或通过 `/mail-login` 换取的临时令牌。显式传入无效 Bearer 时，即使已有 Cookie 也返回 `401`。
 
 | 方法与路径 | 请求 | 成功结果 |
 | --- | --- | --- |
+| `GET /browser-session` | 由同源浏览器携带已有 Cookie | 有效时返回 `200` 和 `{"connected":true}`，否则返回 `204` |
+| `POST /browser-session` | 以 Bearer 传主令牌或一次性邮件登录码，无需正文 | 返回 `200` 和 `{"connected":true}`，通过 `Set-Cookie` 建立登录，响应正文不含令牌 |
+| `DELETE /browser-session` | 携带当前浏览器 Cookie | 返回 `204`，撤销当前登录并清除 Cookie，不影响其他设备 |
 | `POST /mail-login` | 用邮件登录码作为 Bearer 值，无需正文 | HTTP `200`，JSON 的 `token` 字段是临时令牌 |
 | `DELETE /mail-login` | 用上一步的临时令牌作为 Bearer 值 | HTTP `204`，无正文，临时登录失效 |
 
-邮件登录码只能用于兑换，不能直接读取会话。从代理启动起 10 分钟内可兑换一次，临时令牌自兑换起有效 1 小时。未启用邮件、登录码无效、过期或已使用时，用该码兑换会返回 `401`。退出代理会使旧登录码和临时令牌失效。默认主令牌每次启动时重新生成。显式设置的 `SESSIONHUB_TOKEN` 在配置不变时仍可使用。详情见[启动邮件配置](../../local-proxy/docs/startup-mail.md)。
+浏览器登录的 Cookie 使用 `HttpOnly`、`SameSite=Strict` 和 `Path=/api/v1/`，名称按监听端口区分。使用主令牌登录时，代理签发独立凭据，固定有效期 7 天。邮件登录有效 1 小时。读取、刷新和重开网页均不延长有效期。更换浏览器或地址后需重新登录。代理重启会清空所有浏览器登录。
+
+两个兑换接口共用一次机会。邮件登录码只能用于兑换，不能直接读取会话。从代理启动起 10 分钟内可兑换一次，临时令牌自兑换起有效 1 小时。未启用邮件、登录码无效、过期或已使用时，用该码兑换会返回 `401`。退出代理会使旧登录码和临时令牌失效。默认主令牌每次启动时重新生成。显式设置的 `SESSIONHUB_TOKEN` 在配置不变时仍可使用。详情见[启动邮件配置](../../local-proxy/docs/startup-mail.md)。
+
+## 可选项目与新建会话
+
+`GET /projects` 按启动时的 `-project` 顺序返回项目。`id` 是项目标识，`name` 是显示名称，`cwd` 是代理解析出的工作目录。没有配置时返回 `{"projects":[]}`。目录相同的历史会话不会自动增加可选项目。项目配置只用于新建，不会过滤 `GET /sessions`。
+
+```json
+{
+  "projects": [
+    {"id":"6562b17e5aad7cf31fbead466282239a","name":"demo","agent":"codex","cwd":"/work/demo"}
+  ]
+}
+```
+
+选择项目只打开网页草稿。实际发送首条消息时，用返回的项目 `id` 构造 `POST /projects/{id}/sessions`。使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，只接受非空白 `text`。不传查询参数、路径、原会话 ID 或 `requestId`。
+
+```json
+{"text":"检查项目结构"}
+```
+
+代理核对项目目录仍是启动时指定的目录，用 Codex 的 `thread/start` 或 DSH 的 `session/create` 创建原生会话，并核对助手实际打开的目录。开始流式响应后，首行的 `session.created` 表明新 ID 已分配。示例中的 `sessionId` 是会话 ID，和请求路径里的项目 ID 用途不同。
+
+```json
+{"type":"session.created","sessionId":"new-session","cwd":"/work/demo"}
+```
+
+- Codex 在同一条 App Server 连接上提交首轮。DSH 的 `session.created` 还包含代理生成的 `requestId`。首轮提交前也可能出现 `turn.error`，需继续读取下文的[发送事件](#直接发送)。
+- 后续发送使用新 `sessionId` 调用 `POST /sessions/{id}/messages`。DSH 首轮结果不确定时，可按[重试约定](#dsh-重试与失败)向该原生会话提交原文和同一请求 ID。
+- 创建接口每次调用都可能新建会话。若在收到 `session.created` 前断线，先刷新列表、核对历史，不要自动重试创建。收到 ID 也不表示首轮已接受或已持久化。
 
 ## 列表与历史
 
@@ -151,13 +186,13 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 | --- | --- |
 | `400` / `415` | 参数、正文、分页或请求 ID 无效，或未使用 JSON 媒体类型。 |
 | `401` / `403` | 凭据无效或过期，或连接来源不符合局域网入口限制。 |
-| `404` | 路由不存在，或 DSH 返回会话不存在。Codex 原生调用的未知会话错误通常按 `502` 返回。 |
-| `409` | 会话忙、写入权被占用、排队确认不匹配、过期或已使用。 |
-| `501` | 助手或当前 Codex 版本没有提供所需的排队接口。 |
+| `404` | 路由或项目 ID 不存在，或 DSH 返回会话不存在。Codex 原生调用的未知会话错误通常按 `502` 返回。 |
+| `409` | 项目目录被替换或不可用、会话忙、写入权被占用、排队确认不匹配、过期或已使用。 |
+| `501` | 助手没有提供新建接口，或当前版本不支持排队。 |
 | `502` / `504` | 助手调用失败、回执异常或等待超时。 |
 
 代理写 JSON 响应或单条流事件时设置 15 秒写入期限。单次 Codex RPC 或 DSH Host HTTP 请求限时 30 秒。两个助手的直接发送总期限均为 5 分钟。
 
-内嵌网页首次连接时，登录码兑换和列表首页共用 60 秒。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页自动核对最近 3 轮，必要时可手动翻页。停止跟踪不会撤回已提交的消息。
+内嵌网页首次连接时，确认或恢复登录、获取项目和会话列表首页共用 60 秒。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页自动核对最近 3 轮，必要时可手动翻页。停止跟踪不会撤回已提交的消息。
 
-相关实现见 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。
+相关实现见 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。

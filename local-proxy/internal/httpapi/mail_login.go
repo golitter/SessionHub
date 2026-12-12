@@ -11,6 +11,7 @@ import (
 )
 
 const MailCodeLifetime = 10 * time.Minute
+const mailSessionLifetime = time.Hour
 
 // MailLogin is scoped to one proxy process. A code can authorize one browser
 // for a limited time without sharing the main proxy token.
@@ -69,7 +70,7 @@ func (l *MailLogin) exchange(auth string) (string, error) {
 	key := base64.RawURLEncoding.EncodeToString(random[:])
 	l.codeUntil = time.Time{}
 	l.browser = sha256.Sum256([]byte("Bearer " + key))
-	l.sessionUntil = time.Now().Add(time.Hour)
+	l.sessionUntil = time.Now().Add(mailSessionLifetime)
 	return key, nil
 }
 

@@ -35,6 +35,7 @@ func fakeAppServer() error {
 	encoder := json.NewEncoder(os.Stdout)
 	mode := os.Getenv("SESSIONHUB_TEST_CODEX")
 	wrongSession := mode == "wrong-session"
+	created := false
 	var init struct {
 		Capabilities struct {
 			Experimental bool `json:"experimentalApi"`
@@ -120,7 +121,21 @@ func fakeAppServer() error {
 			case "queue-extra-input":
 				result = json.RawMessage(`{"queuedSubmission":{"id":"queue-a","clientUserMessageId":"draft-a","input":[{"type":"text","text":"继续"},{"type":"text","text":"额外内容"}]}}`)
 			}
+		case "thread/start":
+			var params map[string]string
+			if !strings.HasPrefix(mode, "new") || created || json.Unmarshal(request.Params, &params) != nil ||
+				len(params) != 1 || params["cwd"] != os.Getenv("SESSIONHUB_TEST_CWD") {
+				return fmt.Errorf("unexpected start request: %s", request.Params)
+			}
+			created = true
+			if mode == "new-wrong-directory" {
+				params["cwd"] = "."
+			}
+			result, _ = json.Marshal(map[string]thread{"thread": {ID: "session-a", Cwd: params["cwd"]}})
 		case "thread/resume":
+			if strings.HasPrefix(mode, "new") {
+				return errors.New("a fresh session must not be resumed")
+			}
 			if mode == "writer" || mode == "provider" || mode == "other-writer" {
 				reason := "thread session-a already has an active writer"
 				if mode == "provider" {
@@ -139,6 +154,16 @@ func fakeAppServer() error {
 				result = json.RawMessage(`{"thread":{"id":"session-a","cwd":"worktree"}}`)
 			}
 		case "turn/start":
+			if strings.HasPrefix(mode, "new") {
+				var params struct {
+					ThreadID string
+					Input    []struct{ Type, Text string }
+				}
+				if !created || json.Unmarshal(request.Params, &params) != nil || params.ThreadID != "session-a" ||
+					len(params.Input) != 1 || params.Input[0].Type != "text" || params.Input[0].Text != "第一条" {
+					return fmt.Errorf("wrong initial turn: %s", request.Params)
+				}
+			}
 			if mode == "late-writer" {
 				return encoder.Encode(message{ID: request.ID, Error: &rpcError{Code: -32600, Message: "thread session-a already has an active writer"}})
 			}
@@ -238,6 +263,39 @@ func TestAppServerDoesNotInheritProxyToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	connection.close()
+}
+
+func TestStartSessionUsesFreshThreadAndSameConnection(t *testing.T) {
+	cwd := t.TempDir()
+	t.Setenv("SESSIONHUB_TEST_CWD", cwd)
+	for _, mode := range []string{"new", "new-wrong-directory", "new-client-gone"} {
+		t.Run(mode, func(t *testing.T) {
+			a := testAdapter(t, mode)
+			var events []session.Event
+			err := a.StartSession(context.Background(), cwd, "第一条", func(event session.Event) error {
+				events = append(events, event)
+				if mode == "new-client-gone" {
+					return io.ErrClosedPipe
+				}
+				return nil
+			})
+			switch mode {
+			case "new-wrong-directory":
+				if err == nil || len(events) != 0 {
+					t.Fatalf("directory mismatch: %v %+v", err, events)
+				}
+			case "new-client-gone":
+				if !errors.Is(err, io.ErrClosedPipe) || len(events) != 1 {
+					t.Fatalf("canceled: %v %+v", err, events)
+				}
+			default:
+				if err != nil || len(events) != 4 || events[0].Type != "session.created" || events[0].Cwd != cwd || events[0].SessionID != "session-a" ||
+					events[1].Type != "turn.accepted" || events[1].SessionID != events[0].SessionID || !events[3].Terminal {
+					t.Fatalf("new session: %v %+v", err, events)
+				}
+			}
+		})
+	}
 }
 
 func TestSendSessionMessagePreservesEarlyEvents(t *testing.T) {
