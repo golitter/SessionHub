@@ -25,7 +25,7 @@ import (
 
 const usage = `SessionHub local session proxy
 
-  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP] [-project DIR ...]
+  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP] [-projects FILE | -project DIR ...]
   sessionhub list [-cwd DIR] [-limit N] [-cursor CURSOR]
   sessionhub history [-limit N] [-cursor CURSOR] SESSION_ID
   sessionhub send [-request-id ID] SESSION_ID "MESSAGE"
@@ -34,7 +34,9 @@ const usage = `SessionHub local session proxy
   Use -codex EXE or -dsh EXE before positional arguments.
   Only DSH supports -request-id. Reuse it with the same message on retry.
   -lan adds a private IP on the same port. Use HTTP only on a trusted LAN.
-  Repeat -project to allow starting sessions in specific directories.
+  New sessions use sessionhub/projects.json in your user config directory.
+  Override it with -projects FILE or one or more -project DIR flags.
+  Relative paths in a file are resolved from its directory.
   serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.
   Optional Agently Mail startup notifications use sessionhub/startup-mail.json
   in your user config directory. SESSIONHUB_MAIL_CONFIG accepts an absolute path or off.`
@@ -68,10 +70,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		})
 	}
 	var page session.PageOptions
-	var listen, lanIP, cwd string
+	var listen, lanIP, cwd, projectFile string
 	var projectDirs []string
 	var projects []httpapi.Project
 	if command == "serve" {
+		flags.Func("projects", "project configuration file", func(path string) error {
+			if projectFile != "" || strings.TrimSpace(path) == "" {
+				return errors.New("provide a single -projects file path")
+			}
+			projectFile = path
+			return nil
+		})
 		flags.Func("project", "allowed directory for new sessions (repeatable)", func(dir string) error {
 			projectDirs = append(projectDirs, dir)
 			return nil
@@ -108,7 +117,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err != nil || !net.ParseIP(host).IsLoopback() {
 			return errors.New("-listen requires a loopback IP address and port, for example 127.0.0.1:3210")
 		}
-		projects, err = httpapi.ConfigureProjects(*agent, projectDirs)
+		projects, err = loadProjects(*agent, projectFile, projectDirs)
 		if err != nil {
 			return err
 		}

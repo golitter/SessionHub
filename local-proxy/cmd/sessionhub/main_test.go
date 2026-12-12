@@ -32,6 +32,7 @@ func TestServeRequiresConfiguredDirectoriesBeforeDSHLaunch(t *testing.T) {
 }
 
 func TestDSHSelection(t *testing.T) {
+	isolateProjectConfig(t)
 	missing := filepath.Join(t.TempDir(), "未安装 DSH", "dsh.exe")
 	for _, args := range [][]string{
 		{"list", "-agent", "dsh", "-dsh", missing},
@@ -76,6 +77,7 @@ func TestNonLoopbackAddressRejectedBeforeDSHLaunch(t *testing.T) {
 }
 
 func TestLANRequiresExplicitPrivateIPBeforeDSHLaunch(t *testing.T) {
+	isolateProjectConfig(t)
 	missing := filepath.Join(t.TempDir(), "missing.exe")
 	for _, addr := range []string{"", "0.0.0.0", "::", "127.0.0.1", "localhost", "203.0.113.1", "2001:db8::1", "192.168.1.5:3210"} {
 		var output bytes.Buffer

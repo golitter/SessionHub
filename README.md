@@ -21,15 +21,23 @@ go run ./local-proxy/cmd/sessionhub serve -project .
 
 ### 配置可新建会话的项目
 
-`-project` 可重复指定。以下示例在仓库根目录运行，允许从当前仓库和 `local-proxy` 子目录中选择。换成自己的项目时请使用已存在的目录，路径有空格时加引号。
+常用项目可写入用户配置目录下的 `sessionhub/projects.json`。Linux 默认是 `~/.config/sessionhub/projects.json`（设置了 `XDG_CONFIG_HOME` 时以它为准），macOS 是 `~/Library/Application Support/sessionhub/projects.json`，Windows 是 `%AppData%\sessionhub\projects.json`。文件内容示例如下，请换成存在的项目目录。
+
+```json
+{
+  "projects": ["/work/SessionHub", "/work/research01"]
+}
+```
+
+保存后在仓库根目录运行 `go run ./local-proxy/cmd/sessionhub serve` 就会按顺序加载这些项目。也可用 `-projects FILE` 指定另一份配置，或重复使用 `-project DIR` 临时指定项目。两种参数互斥，都会完全替代默认列表。下面的示例允许从当前仓库和 `local-proxy` 子目录中选择。
 
 ```sh
 go run ./local-proxy/cmd/sessionhub serve -project . -project ./local-proxy
 ```
 
-- “新建会话”只列出启动时配置的项目，不能浏览服务器文件夹或输入路径。没有历史会话的项目也能选。未传 `-project` 时，无法从网页新建会话。
-- `-project` 只限定**新会话的起始目录**。原有会话仍按助手的可见范围列出和续聊。此选项不会限制助手在会话内的文件访问权限。
-- 相对路径从代理启动目录解析。无效目录或重复指定同一目录会导致启动失败。调整列表后需重启代理。项目目录被移走或替换时，代理会拒绝新建。
+- “新建会话”只列出启动时配置的项目，不能浏览服务器文件夹或输入路径。没有历史会话的项目也能选。未提供配置或使用 `{"projects":[]}` 时，网页无法新建会话。
+- 项目列表只限定**新会话的起始目录**。原有会话仍按助手的可见范围列出和续聊。此选项不会限制助手在会话内的文件访问权限。
+- 配置内的相对路径从配置文件所在目录解析，命令行上的相对路径从启动目录解析。显式指定的文件缺失、配置格式有误、目录无效或重复都会导致启动失败。调整列表后需重启代理。项目目录被移走或替换时，代理会拒绝新建。
 - 每个项目可暂存一份新会话草稿。收到新会话 ID 后，后续消息都写入这条会话。如果首条消息发送后没有收到 ID，先刷新会话列表核对，再决定是否重试。
 
 ### 保持登录和草稿
@@ -144,7 +152,7 @@ go run ./local-proxy/cmd/sessionhub serve -agent dsh -listen 127.0.0.1:3211 -pro
 | `DELETE` | `/api/v1/browser-session` | 撤销当前浏览器登录并清除 Cookie。 |
 | `POST` | `/api/v1/mail-login` | 用 `Authorization: Bearer 登录码` 兑换独立的临时 `token`，无需正文。失效或重复兑换返回 HTTP `401`。 |
 | `DELETE` | `/api/v1/mail-login` | 携带本次兑换的临时令牌，主动结束登录。成功返回 HTTP `204`，主令牌不受影响。 |
-| `GET` | `/api/v1/projects` | 按启动参数顺序返回可新建会话的项目。 |
+| `GET` | `/api/v1/projects` | 按配置顺序返回可新建会话的项目。 |
 | `POST` | `/api/v1/projects/{id}/sessions` | 对所选项目发送 `{"text":"第一条消息"}`。先返回 `session.created`，随后逐行返回首轮事件。 |
 | `GET` | `/api/v1/sessions` | 可传 `cwd`、`limit`、`cursor`。返回会话列表和下一页游标。 |
 | `GET` | `/api/v1/sessions/{id}/history` | 可传 `limit`、`cursor`。返回原会话的历史和下一页游标。 |

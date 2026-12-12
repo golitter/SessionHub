@@ -355,7 +355,7 @@ function chooseProject() {
   const choices = $("choices");
   choices.replaceChildren();
   if (!configured.length) {
-    choices.append(el("p", "", "尚未配置可新建会话的项目。启动代理时用 -project 指定项目目录。"));
+    choices.append(el("p", "", "尚未配置可新建会话的项目。请在 projects.json 中列出目录或启动时使用 -project。"));
   }
   for (const project of configured) {
     const button = el("button");
@@ -384,7 +384,7 @@ function welcome() {
     box.append(el("h2", "", "开始新会话"), el("p", "", "选择一个项目，发送你的第一条消息。"), pick);
   } else {
     box.append(el("h2", "", "暂无会话"),
-      el("p", "", "尚未配置可新建会话的项目。启动代理时用 -project 指定项目目录，或在原应用中创建会话后刷新列表。"));
+      el("p", "", "尚未配置可新建会话的项目。请在 projects.json 中列出目录或启动时使用 -project，或在原应用中创建会话后刷新列表。"));
   }
   log.replaceChildren(box);
 }

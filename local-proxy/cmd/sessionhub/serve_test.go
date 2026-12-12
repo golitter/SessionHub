@@ -48,6 +48,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestServeHostLifecycle(t *testing.T) {
+	isolateProjectConfig(t)
 	// Detect environments which prohibit even local listeners before starting
 	// a child whose startup output is intentionally suppressed by the proxy.
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
