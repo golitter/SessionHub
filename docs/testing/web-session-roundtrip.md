@@ -64,6 +64,19 @@ node --test-name-pattern='DSH|Codex|queue|delivery|examples|incomplete native|dr
   web/tests/test-web.cjs "$work/sessionhub"
 ```
 
+### 助手图标
+
+按[浏览器](#浏览器)一节构建网页并将代理编译到 `$work/sessionhub`。保留同一终端，在仓库根目录运行以下命令。第一条验证内嵌网页，第二条验证 Vite 开发版。`test:e2e` 包含此用例，`test:dev` 默认跳过此用例。测试模拟统一后端的助手和会话数据，无需启动真实的 Codex 或 DSH。
+
+```sh
+node --test-name-pattern='official assistant logos' web/tests/test-web.cjs "$work/sessionhub"
+node --test-name-pattern='official assistant logos' web/tests/test-web.cjs --dev "$work/sessionhub"
+```
+
+两条命令应各通过一个用例。脚本先查看浅色模式下的 Codex，再切到深色模式并打开 DSH。筛选按钮、回复头像和输入框应显示同一助手的图标。图片应与网页同源、可解码且 `alt` 为空。脚本还会检查助手选择框、DSH 独立会话草稿及欢迎页。视口缩至 320 像素宽时，输入框图标仍应能加载，页面不应横向溢出。
+
+颜色需另行目测。打开 `/#/examples`，分别选择“断线重连与消息去重”和“整理 Windows 验收步骤”，切换浅色和深色模式。两种主题下 Codex 都应显示蓝紫色云朵，DSH 应从黑色鲸鱼切换为白色鲸鱼。若打包版缺图，检查浏览器是否成功加载 [Vite 生成的图标文件](../implementation-details/web-client.md#codex-和-dsh-图标)，并确认正在运行的程序是在构建网页后编译的。
+
 ### 多代理跨进程验收
 
 在 Linux 上完成上面的网页构建并保留同一终端的 `work` 变量。确认 `PATH` 中有 Python 3，临时目录允许执行测试程序。在仓库根目录运行以下命令。
@@ -155,6 +168,7 @@ node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
 
 2026 年 12 月 12 日至 13 日在 Linux 上验证。测试数量以当次版本的输出为准。
 
+- 12 月 13 日验证[助手图标](#助手图标)。打包版和 Vite 开发版的图标专项测试均通过，覆盖 320 像素宽的 Chromium 视口。另在内嵌网页的示例页核对两种主题的截图，Codex 均显示蓝紫色云朵，DSH 在浅色模式显示黑鲸、深色模式显示白鲸。`/web/NOTICE.txt` 可读取，包含两个图标的来源。手机真机仍待验收。
 - 12 月 13 日复查两个新建入口。Chromium 在修正前复现预设入口切到历史入口后丢失草稿。修正后，65 项前端单测、7 项开发模式和 157 项打包版浏览器测试全部通过。三个隔离代理验证了目录移走后预设与历史入口均不可用、原目录移回后预设入口恢复。Go 全量测试与竞态检测通过，竞态检测覆盖 144 个顶层用例，无跳过。目录与转发相关用例另重复三轮竞态检测。Windows x64 代理、统一后端和 HTTP 接口测试程序交叉编译通过，未使用 Windows 或手机真机。
 - 12 月 13 日补充独立会话和历史项目“＋”。Go 全量测试、竞态检测（142 个顶层用例，无跳过）、55 项前端单测、7 项开发模式浏览器用例和 156 项打包版 Chromium 用例通过。三个代理进程使用模拟助手，分别验证两次独立新建、原目录新建、续聊、重启恢复和历史目录移走后拒绝创建。核对了桌面和手机宽度的选择框。两个 Windows x64 程序交叉编译通过，未使用 Windows 或手机真机。
 - 12 月 13 日验证统一后端。Linux 上 Go 全量测试和竞态检测通过，竞态检测覆盖 135 个顶层用例，无跳过。连接、注册、路由及本机转发额外重复三轮竞态测试。前端 41 项单测、7 项开发模式浏览器测试及 152 项打包版 Chromium 测试全部通过。使用 README 示例配置启动临时后端，确认首次连接前的两个助手均为离线，数据库按默认路径创建。

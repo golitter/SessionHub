@@ -7,9 +7,20 @@
 | 场景 | 网页来源 | 请求去向 |
 | --- | --- | --- |
 | [单独开发](../../README.md#单独开发网页) | [Vite](../../web/vite.config.ts) 提供 React 模块和热更新 | 浏览器请求当前来源的 `/api/v1/`。Vite 保留原始 Host 和 Origin，默认转给本机 3213 端口。 |
-| [打包运行](../../README.md#在浏览器中续聊) | [网页处理器](../../web/embed.go)提供编译时嵌入的入口和 `/web/` 下的静态文件 | 同一个监听地址将 API 请求交给 [Go 处理器](../../local-proxy/internal/httpapi/handler.go)。启用局域网访问时，两个入口共用同一组处理器。 |
+| [打包运行](../../README.md#在浏览器中续聊) | [网页处理器](../../web/embed.go)提供编译时嵌入的入口和 `/web/` 下的静态文件 | 直连时由[本机代理](../../local-proxy/internal/httpapi/handler.go)处理 API 请求。通过统一入口访问时，由[后端网关](../../server/internal/gateway/gateway.go)聚合列表并转发会话请求。 |
 
 Vite 的构建目录是 `web/static/dist/`，生成文件不进 Git。`SESSIONHUB_DEV_PORT` 只设置开发时的转发端口，不影响生产构建。没有构建产物时，Go 仍可编译，访问首页会看到构建提示。部署新版时要先构建前端，再编译 Go。对话组件按需加载，旧标签页如果找不到更新前的分块脚本，可以手动重新加载网页。
+
+## Codex 和 DSH 图标
+
+[AgentLogo](../../web/src/components/AgentLogo.tsx) 根据 `agent` 字段选择图标。回复头像、输入框工具栏、独立会话列表和新建独立会话的欢迎页共用这个组件。统一网页还在[来源筛选](../../web/src/components/layout/SourceFilter.tsx)和[助手选择框](../../web/src/features/projects/ProjectDialog.tsx)中显示图标。旁边的文字提供助手名称，图片使用空的 `alt`，避免读屏软件重复朗读。
+
+| 助手 | 图标来源 | 主题切换 |
+| --- | --- | --- |
+| Codex | OpenAI 官方 VS Code 扩展中的[应用图标](../../web/src/assets/codex.png) | 浅色和深色模式均显示蓝紫色云朵。 |
+| DSH | DeepSeek Harness 网页版的[鲸鱼图标](../../web/src/assets/dsh.svg) | 浅色模式使用黑色原图，深色模式通过 `dark:invert` 显示白色鲸鱼。 |
+
+Vite 将两份图片打包为 `/web/assets/` 下带内容哈希的文件。浏览器从当前 SessionHub 服务加载图标，无需访问外部图床。原始资源的版本、出处和许可说明见 [NOTICE.txt](../../web/public/NOTICE.txt)，打包后可在 `/web/NOTICE.txt` 查看。替换图标时同步更新来源记录，再运行[图标回归](../testing/web-session-roundtrip.md#助手图标)。
 
 ## 从登录到打开会话
 
