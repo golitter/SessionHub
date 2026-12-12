@@ -9,10 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"sessionhub/local-proxy/internal/session"
 )
 
 const (
@@ -64,10 +65,7 @@ func (a Adapter) openWithCapabilities(ctx context.Context, capabilities map[stri
 		return nil, err
 	}
 	cmd.Stderr = a.Stderr
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "SESSIONHUB_TOKEN")
-	})
+	cmd.Env = session.AgentEnvironment(cmd.Environ())
 	cmd.WaitDelay = closeTimeout
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

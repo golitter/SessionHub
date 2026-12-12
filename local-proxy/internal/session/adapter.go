@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +29,15 @@ type Adapter interface {
 	// marks the event carrying the final outcome as Terminal and may also
 	// return an error for a failed turn.
 	SendSessionMessage(ctx context.Context, sessionID, text string, emit func(Event) error) error
+}
+
+// AgentEnvironment strips proxy credentials and notification settings from
+// a copy of the command environment before starting a local assistant.
+func AgentEnvironment(env []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, "SESSIONHUB_TOKEN") || strings.EqualFold(key, "SESSIONHUB_MAIL_CONFIG")
+	})
 }
 
 // RetryableSender supports replay of one native request without queuing a

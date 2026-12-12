@@ -34,7 +34,9 @@ const usage = `SessionHub local session proxy
   Use -codex EXE or -dsh EXE before positional arguments.
   Only DSH supports -request-id. Reuse it with the same message on retry.
   -lan adds a private IP on the same port. Use HTTP only on a trusted LAN.
-  serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.`
+  serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.
+  Optional Agently Mail startup notifications use sessionhub/startup-mail.json
+  in your user config directory. SESSIONHUB_MAIL_CONFIG accepts an absolute path or off.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -199,7 +201,14 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 		}
 		listeners = append(listeners, lan)
 	}
-	handler := httpapi.NewHandler(adapter, token)
+	mailer, mailErr := loadStartupMail()
+	var login *httpapi.MailLogin
+	var code string
+	if mailer != nil {
+		login, code, mailErr = httpapi.NewMailLogin()
+	}
+	// Both addresses share the write lock and the one-time login.
+	handler := httpapi.NewHandlerWithMailLogin(adapter, token, login)
 	if lanIP != "" {
 		handler = privateClients(handler)
 	}
@@ -224,6 +233,26 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 	serveErr := make(chan error, remaining)
 	for _, listener := range listeners {
 		go func() { serveErr <- server.Serve(listener) }()
+	}
+	if mailErr != nil {
+		fmt.Fprintf(stderr, "SessionHub startup email skipped: %v\n", mailErr)
+	} else if mailer != nil && ctx.Err() == nil {
+		// The LAN listener, when present, is last. Use its assigned port,
+		// including when the caller requested port zero.
+		target := listeners[len(listeners)-1].Addr().String()
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			if err := mailer.send(lifetime, target, lanIP != "", code); err != nil {
+				login.Revoke()
+				if lifetime.Err() == nil {
+					fmt.Fprintf(stderr, "SessionHub startup email failed: %v\n", err)
+				}
+			} else {
+				fmt.Fprintln(stderr, "SessionHub startup email accepted by provider")
+			}
+		}()
+		defer func() { <-finished }()
 	}
 	var failure error
 	select {

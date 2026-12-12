@@ -199,6 +199,7 @@ try {
     $startInfo.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
     $startInfo.RedirectStandardError = $true
     $startInfo.EnvironmentVariables['SESSIONHUB_TOKEN'] = $token
+    $startInfo.EnvironmentVariables['SESSIONHUB_MAIL_CONFIG'] = 'off'
     $server = [Diagnostics.Process]::Start($startInfo)
     $listeningTask = $server.StandardError.ReadLineAsync()
     if (-not $listeningTask.Wait(10000)) { throw 'SessionHub HTTP startup timed out.' }

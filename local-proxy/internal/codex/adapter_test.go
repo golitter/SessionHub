@@ -26,8 +26,10 @@ func TestMain(m *testing.M) {
 }
 
 func fakeAppServer() error {
-	if _, inherited := os.LookupEnv("SESSIONHUB_TOKEN"); inherited {
-		return errors.New("Codex App Server inherited the proxy token")
+	for _, key := range []string{"SESSIONHUB_TOKEN", "SESSIONHUB_MAIL_CONFIG"} {
+		if _, inherited := os.LookupEnv(key); inherited {
+			return fmt.Errorf("Codex App Server inherited %s", key)
+		}
 	}
 	decoder := json.NewDecoder(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
@@ -229,6 +231,7 @@ func TestReadSessionHistoryPassesPaginationAndPreservesTurns(t *testing.T) {
 
 func TestAppServerDoesNotInheritProxyToken(t *testing.T) {
 	t.Setenv("SESSIONHUB_TOKEN", "proxy-test-token")
+	t.Setenv("SESSIONHUB_MAIL_CONFIG", "private-notification-config")
 	adapter := testAdapter(t, "initialize")
 	connection, err := adapter.open(context.Background())
 	if err != nil {

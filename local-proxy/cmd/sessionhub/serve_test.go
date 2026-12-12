@@ -19,7 +19,15 @@ import (
 
 // Acting as the DSH executable, accept startup and exit on the first RPC.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && (os.Args[1] == "+me" || os.Args[1] == "message") && os.Getenv("SESSIONHUB_TEST_AGENTLY") != "" {
+		os.Exit(fakeAgently())
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--profile" {
+		for _, key := range []string{"SESSIONHUB_TOKEN", "SESSIONHUB_MAIL_CONFIG"} {
+			if _, present := os.LookupEnv(key); present {
+				os.Exit(4)
+			}
+		}
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			os.Exit(2)
@@ -34,6 +42,8 @@ func TestMain(m *testing.M) {
 		}))
 		os.Exit(3)
 	}
+	// Local tests never send startup notifications through a user's configuration.
+	os.Setenv("SESSIONHUB_MAIL_CONFIG", "off")
 	os.Exit(m.Run())
 }
 

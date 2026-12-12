@@ -27,6 +27,10 @@ type api struct {
 }
 
 func NewHandler(adapter session.Adapter, token string) http.Handler {
+	return NewHandlerWithMailLogin(adapter, token, nil)
+}
+
+func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailLogin) http.Handler {
 	api := &api{adapter: adapter, active: make(map[string]bool), offers: make(map[string]queueOffer)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/sessions", api.list)
@@ -36,7 +40,12 @@ func NewHandler(adapter session.Adapter, token string) http.Handler {
 	authorization := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), authorization) != 1 {
+		auth := r.Header.Get("Authorization")
+		if login != nil && token != "" && r.URL.Path == "/api/v1/mail-login" {
+			login.handle(w, r, auth)
+			return
+		}
+		if token == "" || (subtle.ConstantTimeCompare([]byte(auth), authorization) != 1 && !login.valid(auth)) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "a SessionHub bearer token is required")
 			return

@@ -12,9 +12,10 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os/exec"
-	"slices"
 	"strings"
 	"time"
+
+	"sessionhub/local-proxy/internal/session"
 )
 
 type Adapter struct {
@@ -39,10 +40,7 @@ func Start(ctx context.Context, executable string) (*Adapter, error) {
 	}
 	lifetime, cancel := context.WithCancel(ctx)
 	cmd := hostCommand(lifetime, path, []string{"--profile", "web", "--no-open", "--host", "127.0.0.1", "--port", "0"})
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "SESSIONHUB_TOKEN")
-	})
+	cmd.Env = session.AgentEnvironment(cmd.Environ())
 	cmd.WaitDelay = 5 * time.Second
 	reader, writer := io.Pipe()
 	cmd.Stdout, cmd.Stderr = writer, writer
