@@ -13,6 +13,7 @@ SessionHub 使用本机 **DSH Web Host** 创建、读取和续聊会话。Linux 
 | [启动 Host](../../local-proxy/internal/dsh/host.go) | 每次 CLI 操作或每个 `serve` 进程启动一个 `dsh --profile web --no-open --host 127.0.0.1 --port 0`。代理用启动链接建立本机连接，链接和 Host 的 Cookie 留在本机。 |
 | [列出会话](../../local-proxy/internal/dsh/list.go) | `session/list` 返回可见会话摘要。代理按当前目录筛选，再用上一页最后一条会话的原生 ID 作为游标分页。 |
 | [读取历史](../../local-proxy/internal/dsh/history.go) | 代理向 `session/events` 请求每页最多 50 条消息，跨页拼成轮次，按 `limit` 返回，默认 25 轮。下一页从本页最早一轮的起始序号往前读。 |
+| [查看子会话](../../local-proxy/internal/dsh/subagent_test.go) | 仅当列表明确给出 `origin=subagent` 和直接父会话 ID 时，代理用父子会话 ID 共同寻址。命令行直接读取遇到占用时，先向 DSH 核对父子关系，再决定是否重试读取。普通分支仍使用自己的会话 ID。 |
 | [从预设项目新建](../reference/session-api.md#可选项目与新建会话) | 首条消息由代理按项目 ID 查找已配置的目录，调用 `session/create` 后核对 DSH 实际目录。网页先收到带原生 ID 和 `requestId` 的 `session.created`，再接收首轮消息事件。 |
 | [发送或重放](../../local-proxy/internal/dsh/send.go) | 代理先从摘要核对当前目录，必要时查询 `session/projections`。有请求 ID 时先查历史。若已结束就重放原结果，否则在提交前检查目录是否可用。收到 `session/prompt` 的 `accepted` 后仍须通过 `session/wait` 和历史核对目标轮次。 |
 
@@ -36,7 +37,7 @@ SessionHub 使用本机 **DSH Web Host** 创建、读取和续聊会话。Linux 
 
 以下命令在 SessionHub 仓库根目录运行。默认执行 `go test -count=1 ./...`，无需安装 DSH。测试覆盖工作目录、跨页拼接、请求重试、分支继承、回复归属和模型错误码。[进程测试](../../local-proxy/cmd/sessionhub/serve_test.go)会启动临时 Host，检查正常关闭、意外退出和未完成请求的取消。系统禁止监听回环地址时，该测试会显示 `SKIP`。Windows 还会验证带中文和空格路径的 `.cmd` 启动器及子进程退出。
 
-要跑[真实 Web Host 集成测试](../../local-proxy/internal/dsh/roundtrip_test.go)，准备好 `dsh` 版本 `0.2.2-rc.5` 和本机回环端口。测试创建临时的 `DSH_HOME`、两个会话及本地模型桩，无需登录。在 Linux 上执行以下命令。
+要跑[真实 Web Host 集成测试](../../local-proxy/internal/dsh/roundtrip_test.go)，准备好 `dsh` 版本 `0.2.2-rc.1` 或 `0.2.2-rc.5` 和本机回环端口。测试创建临时的 `DSH_HOME`、两个会话及本地模型桩，无需登录。在 Linux 上执行以下命令。
 
 ```sh
 SESSIONHUB_TEST_DSH=dsh go test -count=1 -v ./local-proxy/internal/dsh -run TestWebHostRoundTrip
@@ -60,6 +61,21 @@ try {
 2. 释放占用后向 A 发送追问，回执中的 `cwd` 指向子目录。此时取回已完成的上一轮能成功，另一条新消息收到 HTTP `409`。
 3. 在模型回复前断开 HTTP，使用相同的 `requestId` 和原文重试。重启 Host 后按子目录筛选，再重试一次。模型只收到一次追问，A 只增加一轮问答，B 保持原样。
 4. 子测试会在 A 开启第三轮，让它等待用户回答，再取回第二轮的追问。代理返回第二轮的 ID、回复和完成事件。此时 A 有两轮已完成的对话和一轮 `inProgress`，重放没有新增轮次。
+
+## 网页只读检查
+
+准备有普通会话、子会话和空白会话的独立 `DSH_HOME`，按 [DSH 启动步骤](../../README.md#试用本地-dsh-代理)配置启动器，按[源码运行说明](../../README.md#在浏览器中续聊)安装网页依赖。在仓库根目录的 Bash 里运行以下命令。代理随机选择本机端口并关闭启动邮件。
+
+```sh
+pnpm --dir web build
+SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -agent dsh -listen 127.0.0.1:0 -project .
+```
+
+用新的浏览器配置打开终端显示的地址，用本次令牌登录，检查以下结果。结束后按 `Ctrl + C` 停止测试代理。
+
+1. 标签页应显示“DSH · SessionHub”。若首页存在有内容、无需升级的普通会话，网页应优先打开其中第一条。对照 DSH 上次使用的模型和推理强度，无记录的字段应隐藏。
+2. 从侧栏打开有消息的子会话，核对正文，刷新后应回到同一条记录。输入框显示只读说明，发送不可用。若 DSH 无法验证子会话信息，网页应提示查看父会话。切回普通会话后提示消失。选择空白普通会话后，若无需升级，输入框应可编辑。
+3. 若列表中有 DSH 标记为 `migration-required` 的普通会话，确认仍能选中，输入框提示先在 DSH 中升级。此项检查无需执行迁移，也不要向个人会话发送验证消息。
 
 ## Windows 复跑步骤
 
@@ -147,3 +163,9 @@ try {
 2026 年 12 月 12 日，在 Linux 上使用独立数据目录和本机模拟模型，从网页选择项目新建两条 DSH 会话。只给第一条追加追问，刷新后按 ID 读取，两条会话分别有两轮和一轮。关闭重开 Chromium 后登录仍有效，主动断开后重新显示登录页。
 
 同日在 Linux 复跑 `TestWebHostRoundTrip` 和[浏览器回归](web-session-roundtrip.md#实测结果)。断线重试阶段 A 只增加一轮，重开后可读，B 保持原样。随后在 A 开启第三轮并等待输入，重放第二轮没有新增消息。模拟事件覆盖了无错误码中止、追问后没有新回答和断网后沿用请求 ID。代理在模拟 Host 退出时取消未完成请求，相关生命周期用例在竞态检测下连续通过 6 次。
+
+2026 年 12 月 13 日，在 Linux 上用 DSH `0.2.2-rc.1` 和本机模拟模型复跑 `TestWebHostRoundTrip`。Chromium 在独立目录中新建两条会话，只追问第一条，重开浏览器后恢复原会话和上次使用的模型。按原生 ID 分别读回两轮和一轮。
+
+另对已有会话做只读检查。分页列表保留普通会话、子会话、空白会话和待升级会话。列表摘要缺少模型时，打开有记录的会话可以补全模型和推理强度。按父子关系读取后，部分子会话仍返回 `subagent/catalog-diagnostic`，DSH 无法核实其信息。这些会话仍在列表中，未对原生记录执行迁移或修复。
+
+同日在独立数据目录复测首轮模型显示。使用 Chromium、DSH `0.2.2-rc.1` 和本机模拟模型，新建会话并发出首条消息后，在刷新或切换会话之前已自动显示上次使用的模型。DSH `0.2.2-rc.1` 和 `0.2.2-rc.5` 均通过带有模型序号校验的 `TestWebHostRoundTrip`。
