@@ -50,11 +50,11 @@ Linux 默认路径为 `~/.config/sessionhub/startup-mail.json`。设置了 `XDG_
 
 1. 在仓库根目录按 [README 的启动示例](../../README.md#在可信局域网中访问)运行代理。需要在手机上打开时，指定代理电脑的私有 IP。默认回环地址只能在同一台电脑使用。
 2. 核对邮件网址与终端。启用 `-lan` 时使用 `SessionHub LAN at` 的地址，否则使用 `SessionHub listening at` 的地址。指定端口 `0` 时，邮件使用系统分配的实际端口。
-3. 在页面底部输入登录码。登录码从启动起 **10 分钟内只能兑换一次**，两个入口共用一次机会。浏览器获得一份独立的临时令牌，自兑换起有效 **1 小时**。它能读取会话和追加消息。HTTP 未加密，只在可信局域网中使用。
-4. 若网页已收到兑换结果，但首次请求列表超时或遇到网络错误，保持输入框原样再点连接。页面会复用临时令牌。若兑换响应本身丢失，登录码可能已被使用。收到列表的 `401` 时，页面也会丢弃失效的临时令牌。这两种情况请改用主令牌。
-5. 点“断开连接”会清除本页令牌和草稿，并请求代理撤销邮件登录。整页刷新只会清除页面内的记录。若撤销请求未送达，临时令牌按原期限过期。重新连接请使用主令牌。
+3. 在独立登录页输入邮件里的登录码。登录码从启动起 **10 分钟内只能兑换一次**，两个入口共用一次机会。代理会设置独立的 HttpOnly Cookie，自兑换起有效 **1 小时**。同一浏览器重新打开该地址或刷新网页会恢复登录。登录后可以续聊，配置了 `-project` 时还可以在指定项目中新建会话。HTTP 未加密，只在可信局域网中使用。
+4. 若首次加载列表失败，点“重试加载”。网页会复用已建立的登录。兑换响应丢失时，重试会先检查当前登录。如果登录码已使用且浏览器未保存 Cookie，请改用主令牌。
+5. 点“断开连接”会清除本页草稿，并请求代理撤销当前浏览器登录。网络异常时按“重试退出”确认，避免其他人使用仍有效的登录。断开后请用主令牌重新连接。整页刷新不会注销，但会清除本页草稿和重试记录。
 
-主令牌默认在启动终端的 `SessionHub bearer token` 后显示。设置了非空的 `SESSIONHUB_TOKEN` 时，代理沿用该值且不打印。进程重启后，旧邮件登录码和临时令牌都失效。
+主令牌默认在启动终端的 `SessionHub bearer token` 后显示。设置了非空的 `SESSIONHUB_TOKEN` 时，代理沿用该值且不打印。主令牌在网页登录后，浏览器登录有效 7 天。进程重启后，旧邮件登录码、临时令牌和浏览器登录都失效。
 
 ## 终端提示与排查
 
@@ -73,4 +73,4 @@ Linux 默认路径为 `~/.config/sessionhub/startup-mail.json`。设置了 `XDG_
 SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -listen 127.0.0.1:0
 ```
 
-自动测试和真实投递的验收条件见[网页与局域网验收](../../docs/testing/web-session-roundtrip.md)。实现见[启动逻辑](../cmd/sessionhub/main.go)、[Agently 调用](../cmd/sessionhub/mail.go)和[登录码兑换](../internal/httpapi/mail_login.go)。
+自动测试和真实投递的验收条件见[网页与局域网验收](../../docs/testing/web-session-roundtrip.md)。实现见[启动逻辑](../cmd/sessionhub/main.go)、[Agently 调用](../cmd/sessionhub/mail.go)、[浏览器登录](../internal/httpapi/browser.go)和[登录码兑换](../internal/httpapi/mail_login.go)。

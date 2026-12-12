@@ -166,6 +166,9 @@ func TestStartupMailChecksIdentityAndActualSubmission(t *testing.T) {
 			if readErr != nil || !strings.Contains(string(data), "http://127.0.0.1:1234/") || !strings.Contains(string(data), "仅限本机") || strings.Count(string(data), "SHM-test-code") != 1 {
 				t.Fatal("unexpected notification count, address, login code or scope")
 			}
+			if !strings.Contains(string(data), "登录页") || strings.Contains(string(data), "网页底部") {
+				t.Fatal("email should direct users to the dedicated login page")
+			}
 			cwd, err := os.ReadFile(filepath.Join(dir, "body-dir"))
 			if err != nil {
 				t.Fatal(err)

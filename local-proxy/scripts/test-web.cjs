@@ -4,12 +4,16 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
+const path = require("node:path");
 const { chromium } = require("playwright");
 
 const token = "web-test-only";
 let proxy, browser, url;
 before(async () => {
-  proxy = spawn(process.argv[2], ["serve", "-listen", "127.0.0.1:0", "-codex", "unused-test-codex"], {
+  proxy = spawn(process.argv[2], [
+    "serve", "-listen", "127.0.0.1:0", "-codex", "unused-test-codex",
+    "-project", __dirname, "-project", path.dirname(__dirname),
+  ], {
     env: { ...process.env, SESSIONHUB_TOKEN: token, SESSIONHUB_MAIL_CONFIG: "off" },
   });
   const [line] = await once(proxy.stderr, "data");
@@ -24,12 +28,13 @@ after(async () => {
 });
 
 async function open(t, width = 1280, lan = false) {
-  const page = await browser.newPage({ viewport: { width, height: 800 } });
+  const context = await browser.newContext({ viewport: { width, height: 800 } });
+  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(3500);
   t.after(async () => {
-    await page.close();
+    await context.close();
     assert.deepEqual(errors, []);
   });
   // Exercise an ordinary HTTP origin without exposing the test server or
@@ -38,12 +43,19 @@ async function open(t, width = 1280, lan = false) {
   if (lan) {
     await page.route("**/*", async route => {
       const { pathname } = new URL(route.request().url());
+      if (pathname === "/api/v1/browser-session") {
+        if (route.request().method() === "GET") return route.fulfill({ status: 204 });
+        if (route.request().headers().authorization !== "Bearer " + token) return route.fulfill({ status: 401 });
+        return route.fulfill({ json: { connected: true } });
+      }
+      if (pathname === "/api/v1/projects") return route.fulfill({ json: { projects: [] } });
       if (pathname !== "/" && !pathname.startsWith("/web/")) return route.abort();
       return route.fulfill({ response: await page.request.get(url + pathname) });
     });
   }
   const response = await page.goto(origin);
   assert.equal(response.status(), 200, "the proxy must serve its web interface");
+  await page.locator("#token").waitFor();
   return page;
 }
 
@@ -55,12 +67,19 @@ const user = text => ({ type: "userMessage", content: [{ type: "text", text }] }
 const reply = text => ({ type: "agentMessage", text });
 const topic = (id, agent) => ({ id, agent, title: "测试会话 " + id, cwd: "/tmp/中文项目", updatedAt: 1720000000, modelProvider: "test" });
 
+async function login(page, key = token) {
+  await page.getByLabel("访问令牌", { exact: true }).fill(key);
+  await page.getByRole("button", { name: /^连接(本机|代理)$/ }).click();
+}
+
 async function connect(page, agent, send) {
   await page.route("**/api/v1/**", route => {
     const request = route.request();
     const { pathname, searchParams } = new URL(request.url());
     const cursor = searchParams.get("cursor");
-    if (request.headers().authorization !== "Bearer " + token) return route.continue();
+    if (!pathname.startsWith("/api/v1/sessions")) return route.fallback();
+    assert.equal(request.headers()["x-sessionhub"], "web");
+    assert.equal(request.headers().authorization, undefined);
     if (pathname === "/api/v1/sessions") {
       if (cursor === "page / 2") return route.fulfill({ json: { sessions: [topic("B", agent)], nextCursor: null } });
       return route.fulfill({ json: { sessions: [topic("A", agent)], nextCursor: "page / 2" } });
@@ -76,25 +95,282 @@ async function connect(page, agent, send) {
     if (pathname === "/api/v1/sessions/A/messages") return send(route);
     return route.abort();
   });
-  await page.getByLabel("访问令牌", { exact: true }).fill(token);
-  await page.getByRole("button", { name: /^连接(本机|代理)$/ }).click();
+  await login(page);
   await page.getByText("回复 A <b>原文</b>", { exact: true }).waitFor();
 }
 
+test("browser login survives reload and a second tab, logout clears the grant", async t => {
+  const page = await open(t);
+  assert.ok(await page.locator("main").isHidden());
+  assert.equal(await page.locator("footer input").count(), 0);
+  assert.match(await page.locator("#loginAddress").innerText(), /127\.0\.0\.1:\d+/);
+  let logins = 0;
+  const context = page.context();
+  context.on("request", request => {
+    if (request.url().endsWith("/browser-session") && request.method() === "POST") logins++;
+  });
+  await context.route("**/api/v1/sessions", route => {
+    assert.equal(route.request().headers().authorization, undefined);
+    return route.fulfill({ json: { sessions: [], nextCursor: null } });
+  });
+  await login(page);
+  await button(page, "断开连接").waitFor();
+  const [grant] = await context.cookies();
+  assert.ok(grant.httpOnly && grant.sameSite === "Strict" && grant.value !== token);
+  assert.ok(grant.expires > Date.now() / 1000 + 6 * 86400);
+  assert.equal(await page.locator("#token").inputValue(), "");
+  assert.deepEqual(await page.evaluate(() => [document.cookie, localStorage.length, sessionStorage.length]), ["", 0, 0]);
+  await page.reload();
+  await button(page, "断开连接").waitFor();
+  // These two choices came through the CLI, authenticated project endpoint
+  // and actual browser cookie. Only the native session list is mocked here.
+  await button(page, "选择项目").click();
+  assert.deepEqual(await page.locator("#choices button").evaluateAll(nodes =>
+    nodes.map(n => n.querySelector("span").firstChild.textContent)
+  ), [path.basename(__dirname), path.basename(path.dirname(__dirname))]);
+  await button(page, "关闭").click();
+  const other = await context.newPage();
+  other.setDefaultTimeout(3500);
+  await other.goto(url);
+  await button(other, "断开连接").click();
+  await button(other, "连接本机").waitFor();
+  await page.reload();
+  await button(page, "连接本机").waitFor();
+  assert.deepEqual(await context.cookies(), []);
+  assert.equal(logins, 1);
+});
+
+test("new conversation uses only configured projects and attaches to the fresh native session", async t => {
+  const page = await open(t);
+  const projects = [
+    { id: "allowed", name: "中文项目", cwd: "/tmp/中文项目", agent: "codex" },
+    { id: "empty", name: "另一个项目", cwd: "/workspace/另一个项目", agent: "codex" },
+  ];
+  await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects } }));
+  const posts = [];
+  await page.route("**/api/v1/**/sessions", route => {
+    posts.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+    return stream(route, [
+      { type: "session.created", sessionId: "C", cwd: projects[1].cwd },
+      { type: "turn.accepted", sessionId: "C" },
+      { method: "item/completed", params: { threadId: "C", item: reply("已创建独立会话") } },
+      { method: "turn/completed", params: { threadId: "C", turn: { status: "completed" } } },
+    ]);
+  });
+  await connect(page, "codex");
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("A 草稿");
+  await button(page, "新建会话").click();
+  const chooser = page.getByRole("dialog");
+  assert.equal(await chooser.getByRole("textbox").count(), 0);
+  assert.equal(await chooser.locator("input").count(), 0);
+  await chooser.getByRole("button", { name: /另一个项目/ }).click();
+  await page.getByRole("log").getByText(/发送第一条消息时/).waitFor();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("独立问题");
+  await button(page, "在 中文项目 新建会话").click();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("另一份草稿");
+  await button(page, "在 另一个项目 新建会话").click();
+  const loaded = page.waitForResponse("**/api/v1/sessions");
+  await button(page, "刷新会话列表").click();
+  await loaded;
+  assert.equal(await input.inputValue(), "独立问题");
+  assert.deepEqual(posts, []);
+  await input.press("Enter");
+  await page.getByText("已创建独立会话").waitFor();
+  assert.deepEqual(posts, [["/api/v1/projects/empty/sessions", { text: "独立问题" }]]);
+  await button(page, "会话详情").click();
+  await page.getByRole("dialog").getByText("C", { exact: true }).waitFor();
+  await button(page, "关闭").click();
+  await page.route("**/sessions/C/messages", route => {
+    posts.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+    return stream(route, [
+      { method: "item/completed", params: { threadId: "C", item: reply("续聊 C") } },
+      { method: "turn/completed", params: { threadId: "C", turn: { status: "completed" } } },
+    ]);
+  });
+  await input.fill("继续");
+  await input.press("Enter");
+  await page.getByText("续聊 C", { exact: true }).waitFor();
+  assert.deepEqual(posts[1], ["/api/v1/sessions/C/messages", { text: "继续" }]);
+  await page.getByRole("button", { name: /测试会话 A/ }).click();
+  await page.getByText("问题 A", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "A 草稿");
+  await button(page, "继续编辑「中文项目」的新会话").click();
+  assert.equal(await input.inputValue(), "另一份草稿");
+});
+
+test("a removed project after reauthentication leaves the draft available for copying only", async t => {
+  const page = await open(t);
+  const project = { id: "p", name: "旧项目", cwd: "/tmp/旧项目", agent: "codex" };
+  let projects = [project];
+  await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects } }));
+  await connect(page, "codex");
+  await button(page, "在 旧项目 新建会话").click();
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("保留项目草稿");
+  await page.route("**/api/v1/sessions", route => route.fulfill({ status: 401, json: {} }), { times: 1 });
+  await button(page, "刷新会话列表").click();
+  await page.getByRole("alert").filter({ hasText: /登录已失效/ }).waitFor();
+  projects = [];
+  await login(page);
+  await input.waitFor();
+  assert.equal(await input.inputValue(), "保留项目草稿");
+  assert.ok(await button(page, "发送消息").isDisabled());
+  await page.getByRole("alert").filter({ hasText: /项目已不在配置列表/ }).waitFor();
+  assert.equal(await button(page, "在 旧项目 新建会话").count(), 0);
+});
+
+test("logout in one tab hides a pending session list in another", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(3500);
+  let delayed;
+  await other.route("**/api/v1/sessions", route => { delayed = route; });
+  const list = other.waitForRequest("**/api/v1/sessions");
+  await other.goto(url);
+  await list;
+  await button(page, "断开连接").click();
+  await button(page, "连接本机").waitFor();
+  await delayed.fulfill({ json: { sessions: [topic("B", "codex")], nextCursor: null } });
+  await button(other, "连接本机").waitFor();
+  assert.equal(await other.getByText("测试会话 B", { exact: true }).count(), 0);
+});
+
+test("a blank project keeps its first draft across login expiry, a missing creation receipt never resends", async t => {
+  const page = await open(t);
+  const project = { id: "p", name: "空项目", cwd: "/tmp/空项目", agent: "codex" };
+  const input = page.getByRole("textbox", { name: "消息" });
+  await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects: [project] } }));
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+  let posts = 0;
+  await page.route("**/projects/p/sessions", route => ++posts === 1
+    ? route.fulfill({ status: 401, json: {} }) : route.abort());
+  await login(page);
+  await button(page, "选择项目").click();
+  await page.getByRole("dialog").getByRole("button", { name: /空项目/ }).click();
+  await input.fill("首条草稿");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: /登录已失效/ }).waitFor();
+  await login(page);
+  await input.waitFor();
+  assert.equal(await input.inputValue(), "首条草稿");
+  assert.equal(posts, 1);
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: /刷新会话列表/ }).waitFor();
+  assert.equal(await input.inputValue(), "首条草稿");
+  assert.equal(posts, 2);
+  const loaded = page.waitForResponse("**/api/v1/sessions");
+  await button(page, "刷新会话列表").click();
+  await loaded;
+  assert.equal(posts, 2);
+});
+
+test("a stale list cannot remove a just-created session and a second submit stays blocked", async t => {
+  const page = await open(t);
+  const project = { id: "p", name: "中文项目", cwd: "/tmp/中文项目", agent: "codex" };
+  await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects: [project] } }));
+  await connect(page, "codex");
+  await button(page, "在 中文项目 新建会话").click();
+  let stale, first, posts = 0;
+  await page.route("**/api/v1/sessions", route => { stale = route; });
+  await page.route("**/projects/p/sessions", route => { first = route; posts++; });
+  const input = page.getByRole("textbox", { name: "消息" });
+  const refreshed = page.waitForRequest("**/api/v1/sessions");
+  await button(page, "刷新会话列表").click();
+  await refreshed;
+  const create = page.waitForRequest("**/projects/p/sessions");
+  await input.fill("第一次发送");
+  await input.press("Enter");
+  await create;
+  assert.ok(await input.isDisabled());
+  assert.ok(await button(page, "新建会话").isDisabled());
+  await page.locator("#composer").evaluate(form => form.requestSubmit());
+  await stream(first, [
+    { type: "session.created", sessionId: "C", cwd: project.cwd },
+    { type: "turn.accepted", sessionId: "C" },
+    { method: "item/completed", params: { threadId: "C", item: reply("已写回") } },
+    { method: "turn/completed", params: { threadId: "C", turn: { status: "completed" } } },
+  ]);
+  await page.getByText("已写回", { exact: true }).waitFor();
+  await stale.fulfill({ json: { sessions: [topic("A", "codex")], nextCursor: null } });
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  await input.fill("继续");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  assert.equal(posts, 1);
+  assert.ok(await page.getByRole("navigation").getByText("第一次发送").isVisible());
+});
+
+test("an unconfirmed sign-out clears the page and can be retried", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await page.route("**/api/v1/browser-session", route => route.abort(), { times: 1 });
+  await button(page, "断开连接").click();
+  await button(page, "重试退出").waitFor();
+  assert.equal(await page.getByText("问题 A", { exact: true }).count(), 0);
+  await button(page, "重试退出").click();
+  await page.locator("#token").waitFor();
+  assert.equal((await page.context().cookies()).length, 0);
+});
+
+test("history alone grants no new project and a phone can create in a configured empty one", async t => {
+  const page = await open(t, 375, true);
+  const project = { id: "p", name: "空项目", cwd: "/项目/空项目", agent: "dsh" };
+  await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects: [project] } }));
+  await connect(page, "dsh");
+  await button(page, "打开会话列表").click();
+  assert.equal(await button(page, "在 中文项目 新建会话").count(), 0);
+  await button(page, "在 空项目 新建会话").click();
+  const input = page.getByRole("textbox", { name: "消息" });
+  const requests = [];
+  await page.route("**/projects/p/sessions", route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) return route.fulfill({ status: 409, json: {} });
+    return stream(route, [
+      { type: "session.created", sessionId: "N", requestId: "first", cwd: project.cwd },
+      { type: "turn.accepted", sessionId: "N", requestId: "first" },
+      { type: "turn.error", sessionId: "N", requestId: "first", message: "未确认结果" },
+    ]);
+  });
+  await input.fill("开一个新会话");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: /项目目录/ }).waitFor();
+  assert.equal(await input.inputValue(), "开一个新会话");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: /未确认结果/ }).waitFor();
+  assert.equal(await input.inputValue(), "开一个新会话");
+  await page.route("**/sessions/N/messages", route => {
+    requests.push(route.request().postDataJSON());
+    return stream(route, [
+      { method: "item/completed", params: { threadId: "N", item: reply("已核对") } },
+      { method: "turn/completed", params: { threadId: "N", turn: { status: "completed" } } },
+    ]);
+  });
+  await input.press("Enter");
+  await page.getByText("已核对", { exact: true }).waitFor();
+  assert.deepEqual(requests, [{ text: "开一个新会话" }, { text: "开一个新会话" }, { text: "开一个新会话", requestId: "first" }]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+});
+
 test("phone can browse examples, search and reject a wrong token", async t => {
   const page = await open(t, 375);
+  assert.equal(await page.getByRole("log").count(), 0);
+  await button(page, "浏览示例").click();
   await button(page, "打开会话列表").click();
   const search = page.getByRole("searchbox");
   await search.fill("不存在的会话");
   await page.getByText("没有匹配的会话").waitFor();
   await search.fill("");
   await page.keyboard.press("Escape");
+  assert.ok(await page.getByRole("log").locator("pre").first().evaluate(pre => pre.scrollWidth <= pre.clientWidth));
+  await button(page, "返回登录").click();
   await page.getByLabel("访问令牌", { exact: true }).fill("wrong");
   await button(page, "连接本机").click();
   await page.getByRole("alert").filter({ hasText: "令牌" }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
   assert.equal(await page.getByLabel("访问令牌", { exact: true }).evaluate(i => i === document.activeElement), true);
-  assert.ok(await page.getByRole("log").locator("pre").first().evaluate(pre => pre.scrollWidth <= pre.clientWidth));
 });
 
 test("LAN login identifies the proxy and warns about HTTP before entry", async t => {
@@ -110,6 +386,7 @@ test("LAN login identifies the proxy and warns about HTTP before entry", async t
 
 test("copying on LAN HTTP uses only the requested plain text and reports a denied copy", async t => {
   const page = await open(t, 375, true);
+  await button(page, "浏览示例").click();
   assert.equal(await page.evaluate(() => typeof navigator.clipboard), "undefined");
   await page.evaluate(() => {
     window.copies = [];
@@ -140,11 +417,12 @@ test("email login retries just the session list after exchanging a single-use co
   await page.route("**/api/v1/**", route => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
-    const auth = req.headers().authorization;
-    requests.push([req.method(), req.url().includes(code), path, auth]);
-    if (path === "/api/v1/mail-login") {
+    assert.equal(req.headers()["x-sessionhub"], "web");
+    if (path === "/api/v1/projects") return route.fallback();
+    requests.push([req.method(), req.url().includes(code), path, req.headers().authorization]);
+    if (path === "/api/v1/browser-session") {
       if (req.method() === "DELETE") return route.fulfill({ status: 204 });
-      return route.fulfill({ json: { token: "temporary-test-token" } });
+      return route.fulfill({ json: { connected: true } });
     }
     if (++reads === 1) return route.abort();
     return route.fulfill({ json: { sessions: [], nextCursor: null } });
@@ -152,12 +430,12 @@ test("email login retries just the session list after exchanging a single-use co
   await page.getByLabel("访问令牌", { exact: true }).fill(code);
   await button(page, "连接代理").click();
   await page.getByRole("alert").filter({ hasText: "无法连接" }).waitFor();
-  await button(page, "连接代理").click();
-  await page.getByText(/请先在原应用中创建会话/).waitFor();
+  await button(page, "重试加载").click();
+  await page.getByText(/尚未配置可新建会话的项目/).waitFor();
   assert.deepEqual(requests, [
-    ["POST", false, "/api/v1/mail-login", "Bearer " + code],
-    ["GET", false, "/api/v1/sessions", "Bearer temporary-test-token"],
-    ["GET", false, "/api/v1/sessions", "Bearer temporary-test-token"],
+    ["POST", false, "/api/v1/browser-session", "Bearer " + code],
+    ["GET", false, "/api/v1/sessions", undefined],
+    ["GET", false, "/api/v1/sessions", undefined],
   ]);
   assert.equal(await page.locator("#token").inputValue(), "");
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
@@ -165,11 +443,11 @@ test("email login retries just the session list after exchanging a single-use co
   const refresh = page.waitForResponse("**/api/v1/sessions");
   await button(page, "刷新会话列表").click();
   await refresh;
-  const logout = page.waitForRequest("**/api/v1/mail-login");
+  const logout = page.waitForRequest("**/api/v1/browser-session");
   await button(page, "断开连接").click();
   const request = await logout;
   assert.equal(request.method(), "DELETE");
-  assert.equal(request.headers().authorization, "Bearer temporary-test-token");
+  assert.equal(request.headers().authorization, undefined);
   await button(page, "连接代理").waitFor();
 });
 
@@ -182,13 +460,14 @@ test("an expired email code is clearly distinguished from an ordinary wrong toke
   assert.match(await alert.innerText(), /登录码.*过期/);
 });
 
-test("a stalled list after email login unlocks the form without consuming the code twice", async t => {
+test("a stalled list after email login can be retried without consuming the code twice", async t => {
   const page = await open(t);
   await page.clock.install();
   let exchanges = 0, lists = 0;
-  await page.route("**/api/v1/mail-login", route => {
+  await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects: [] } }));
+  await page.route("**/api/v1/browser-session", route => {
     exchanges++;
-    return route.fulfill({ json: { token: "short-login" } });
+    return route.fulfill({ json: { connected: true } });
   });
   await page.route("**/api/v1/sessions", route => {
     if (++lists === 1) return;
@@ -202,16 +481,16 @@ test("a stalled list after email login unlocks the form without consuming the co
   await list;
   await page.clock.fastForward(70000);
   await page.getByRole("alert").filter({ hasText: "超时" }).waitFor();
-  assert.ok(await input.isEditable());
-  await input.fill(code);
-  await button(page, "连接本机").click();
-  await page.getByText(/请先在原应用中创建会话/).waitFor();
+  assert.equal(await input.inputValue(), "");
+  await button(page, "重试加载").click();
+  await page.getByText(/尚未配置可新建会话的项目/).waitFor();
   assert.equal(exchanges, 1);
   assert.equal(lists, 2);
 });
 
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
+  await button(page, "浏览示例").click();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement.tagName), "MAIN");
@@ -424,12 +703,18 @@ test("a rejected queue request keeps the draft usable and reports the actual pro
   const page = await open(t);
   await connect(page, "codex", activeWriter);
   const input = page.getByRole("textbox", { name: "消息" });
-  for (const [status, reason] of [[401, "令牌"], [501, "不支持排队"], [409, "失效"]]) {
+  for (const [status, reason] of [[401, "登录已失效"], [501, "不支持排队"], [409, "失效"]]) {
     await page.route("**/A/queue", route => route.fulfill({ status, json: { error: "rejected" } }));
     await input.fill("继续");
     await input.press("Enter");
     await button(page, "加入队列").click();
     await page.getByRole("alert").filter({ hasText: reason }).waitFor();
+    if (status === 401) {
+      assert.ok(await input.isHidden());
+      await login(page);
+      await input.waitFor();
+      await page.waitForFunction(() => !document.querySelector("textarea").disabled);
+    }
     assert.equal(await input.inputValue(), "继续");
     assert.ok(await button(page, "发送消息").isEnabled());
   }
@@ -526,12 +811,14 @@ test("an expired login stops background checks and keeps the next draft", async 
   await page.route("**/A/history*", route => {
     reads++;
     return route.fulfill({ status: 401, json: {} });
-  });
+  }, { times: 1 });
   await page.clock.fastForward(3100);
-  await page.getByRole("alert").filter({ hasText: "令牌已失效" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "登录已失效" }).waitFor();
   await page.clock.fastForward(31000);
   assert.equal(reads, 1);
-  assert.ok(await button(page, "停止跟踪").isVisible());
+  assert.ok(await input.isHidden());
+  await login(page);
+  await button(page, "停止跟踪").waitFor();
   assert.equal(await input.inputValue(), "下一条草稿");
 });
 

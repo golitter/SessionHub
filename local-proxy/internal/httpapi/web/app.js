@@ -1,25 +1,14 @@
+import { setupLogin, webHeaders } from "./login.js";
 import { examples } from "./examples.js";
 import { el, icon, agentName, historyRows, missingOutcome, userMessage, assistant, readReply } from "./messages.js";
 
 const $ = id => document.getElementById(id);
-const lan = location.protocol === "http:" && !window.isSecureContext;
-const loginLabel = lan ? "连接代理" : "连接本机";
 const mobile = matchMedia("(max-width: 800px)");
 const search = $("search"), log = $("log"), scroll = $("scroll"), message = $("message");
 const folded = new Set(), drafts = new Map(), queued = new Map();
-let token = "", sessions = examples, current, nextList, nextHistory;
-let listing, reading, sending, queueTimer, pendingLogin, mailSession = false;
+let connected = false, configured = [], sessions = [], current, nextList, nextHistory;
+let listing, reading, sending, queueTimer;
 let missingSession = false;
-
-if (lan) {
-  $("proxy").textContent = "局域网代理";
-  $("proxy").title = location.host;
-  $("token").placeholder = "访问令牌或邮件登录码…";
-  $("login").querySelector("span").textContent = loginLabel;
-  $("tokenHelp").textContent = "HTTP 未加密，仅在可信局域网中输入令牌";
-  $("localGuide").hidden = true;
-  $("lanGuide").hidden = false;
-}
 
 function alertIn(node, text = "") {
   node.textContent = text;
@@ -45,9 +34,24 @@ function updated(session) {
   return date.toLocaleString("zh-CN", options);
 }
 
+// Keep unsent project drafts outside the native session list and its pagination.
+function projectDraft(project) {
+  return {
+    id: "draft:" + project.id, projectId: project.id, title: "新会话",
+    cwd: project.cwd, agent: project.agent,
+  };
+}
+
 function renderProjects(focusGroup) {
   const query = search.value.trim().toLowerCase();
   const groups = new Map();
+  const available = new Map(configured.map(project => [project.cwd, project]));
+  for (const project of configured) {
+    if (!project.cwd.toLowerCase().includes(query)) continue;
+    const draft = projectDraft(project);
+    const visible = current?.id === draft.id || drafts.get(draft.id)?.text;
+    groups.set(project.cwd, visible ? [draft] : []);
+  }
   for (const s of sessions) {
     if (![s.title, s.cwd, s.id, s.agent].some(value => value?.toLowerCase().includes(query))) continue;
     if (!groups.has(s.cwd)) groups.set(s.cwd, []);
@@ -56,9 +60,11 @@ function renderProjects(focusGroup) {
   const projects = document.createDocumentFragment();
   let restoreFocus;
   for (const [cwd, entries] of groups) {
+    const project = available.get(cwd);
     const section = el("section");
+    const head = el("div", "project-head");
     const heading = el("button", "project");
-    heading.append(icon("folder"), el("span", "", folder(entries[0])), icon("down"));
+    heading.append(icon("folder"), el("span", "", project?.name || folder(entries[0])), icon("down"));
     heading.title = cwd;
     if (focusGroup === cwd) restoreFocus = heading;
     heading.setAttribute("aria-expanded", !folded.has(cwd));
@@ -67,14 +73,25 @@ function renderProjects(focusGroup) {
       else folded.add(cwd);
       renderProjects(cwd);
     };
-    section.append(heading);
+    head.append(heading);
+    if (project) {
+      const add = el("button", "icon");
+      action(add, "plus", "在 " + project.name + " 新建会话");
+      add.title = "在 " + project.cwd + " 新建会话";
+      add.onclick = () => newSession(project);
+      head.append(add);
+    }
+    section.append(head);
     if (!folded.has(cwd)) {
       for (const s of entries) {
         const row = el("button", "row");
-        row.append(icon("chat"), el("span", "", s.title || s.id), el("small", "", updated(s)));
-        row.title = [s.title, agentName(s), s.cwd].join(" · ");
+        row.append(icon(s.projectId ? "compose" : "chat"), el("span", "", s.title || s.id),
+          el("small", "", s.projectId ? "草稿" : updated(s)));
+        if (s.projectId) row.setAttribute("aria-label", "继续编辑「" + project.name + "」的新会话");
+        row.title = [s.title, agentName(s), s.cwd, !s.projectId && s.id].filter(Boolean).join(" · ");
         if (s.id === current?.id) row.setAttribute("aria-current", "true");
         row.onclick = () => {
+          if (s.projectId) return newSession(project);
           if (mobile.matches) sidebar(false);
           if (s.id !== current?.id) select(s);
           $("conversation").focus({ preventScroll: true });
@@ -117,7 +134,7 @@ search.oninput = () => {
   renderProjects();
 };
 document.addEventListener("keydown", e => {
-  if ($("dialog").open) return;
+  if ($("dialog").open || document.body.classList.contains("locked")) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
     sidebar(true);
@@ -136,7 +153,7 @@ $("theme").onclick = () => {
 };
 $("guide").onclick = $("help").onclick = () => {
   $("dialogTitle").textContent = "连接" + $("proxy").textContent;
-  $("details").hidden = true;
+  $("details").hidden = $("chooseProject").hidden = true;
   $("instructions").hidden = false;
   $("dialog").showModal();
 };
@@ -145,12 +162,13 @@ $("info").onclick = () => {
   dl.replaceChildren();
   for (const [label, value] of [
     ["会话", current.title], ["助手", agentName(current)], ["工作目录", current.cwd],
-    ["创建目录", current.originalCwd], ["会话 ID", token && current.id],
+    ["创建目录", current.originalCwd], ["会话 ID", connected && !current.projectId && current.id],
     ["最近更新", current.updatedAt && new Date(current.updatedAt * 1000).toLocaleString("zh-CN")],
   ]) {
     if (value) dl.append(el("dt", "", label), el("dd", "", value));
   }
-  $("dialogTitle").textContent = token ? "会话详情" : "示例会话详情";
+  $("dialogTitle").textContent = connected ? "会话详情" : "示例会话详情";
+  $("chooseProject").hidden = true;
   $("details").hidden = false;
   $("instructions").hidden = true;
   $("dialog").showModal();
@@ -158,20 +176,21 @@ $("info").onclick = () => {
 $("close").onclick = () => $("dialog").close();
 $("dialog").onclose = () => $("details").querySelector("dl").replaceChildren();
 
-async function request(path, signal, body, key = token) {
-  const headers = { Authorization: "Bearer " + key };
+async function request(path, signal, body) {
+  const headers = { ...webHeaders };
   if (body) headers["Content-Type"] = "application/json";
-  const response = await fetch("/api/v1/sessions" + path, {
+  const response = await fetch("/api/v1" + path, {
     method: body ? "POST" : "GET", headers, signal,
     body: body && JSON.stringify(body),
   });
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
     let reason = result.error || "请求失败，请稍后重试";
-    if (response.status === 401) reason = token
-      ? "访问令牌已失效，请保存草稿后断开并重新连接"
-      : "令牌无效，请核对启动代理的终端";
-    if (response.status === 409) reason = "会话被占用。请等当前回复结束，或关闭占用它的应用后重试";
+    if (response.status === 401 && connected && !signal.aborted) login.expired();
+    if (response.status === 409) reason = path.startsWith("/projects/")
+      ? "项目目录已变化或暂时不可用，请检查代理配置。"
+      : "会话被占用。请等当前回复结束，或关闭占用它的应用后重试";
+    if (response.status === 404 && path.startsWith("/projects/")) reason = "项目已不在配置列表中，请刷新页面核对。";
     const error = new Error(reason);
     error.status = response.status;
     if (response.status === 409 && result.code === "active_writer") error.offer = result.requestId;
@@ -198,61 +217,56 @@ function readDeadline(task, until = Infinity) {
   }, Math.min(60000, until - Date.now()));
 }
 
-async function exchangeLogin(code, signal) {
-  // The exchange can succeed even if fetching the first session page fails.
-  if (pendingLogin?.code === code) return pendingLogin.key;
-  const response = await fetch("/api/v1/mail-login", {
-    method: "POST", headers: { Authorization: "Bearer " + code }, signal,
-  });
-  if (response.status === 401) throw new Error("邮件登录码无效、已使用或已过期，请使用本次启动的终端令牌");
-  if (!response.ok) throw new Error("无法兑换登录码，请核对代理状态");
-  const { token: key } = await response.json();
-  if (!key || typeof key !== "string") throw new Error("登录响应不完整");
-  pendingLogin = { code, key };
-  return key;
+async function enter(signal) {
+  const [catalog, page] = await Promise.all([
+    request("/projects", signal),
+    request("/sessions", signal),
+  ]);
+  signal.throwIfAborted();
+  configured = catalog.projects;
+  sessions = page.sessions;
+  nextList = page.nextCursor;
+  connected = true;
+  search.value = "";
+  folded.clear();
+  // Reauthentication retains the selected workspace and unsent draft.
+  const previous = current;
+  const selected = previous?.projectId
+    ? configured.find(p => p.id === previous.projectId)
+    : sessions.find(s => s.id === previous?.id);
+  if (previous?.projectId && selected) {
+    newSession(selected);
+  } else if (previous && !selected) {
+    select(previous, !!previous.projectId || !nextList);
+  } else {
+    select(selected || sessions[0]);
+  }
 }
 
-async function loadList(cursor, key = token) {
+async function loadList(cursor) {
+  if (!connected || listing || sending) return;
   const task = new AbortController();
   const deadline = readDeadline(task);
   listing = task;
-  const first = !token;
-  const errorNode = first ? $("notice") : $("listError");
-  alertIn(errorNode);
-  $("login").disabled = $("moreSessions").disabled = $("reloadList").disabled = true;
-  if (first) {
-    $("token").readOnly = true;
-    $("login").querySelector("span").textContent = "连接中…";
-  }
+  alertIn($("listError"));
+  $("moreSessions").disabled = $("reloadList").disabled = true;
   try {
-    if (first && /^SHM-[A-Za-z0-9_-]{24}$/.test(key)) key = await exchangeLogin(key, task.signal);
-    const page = await request(pageQuery(cursor), task.signal, null, key);
+    const page = await request("/sessions" + pageQuery(cursor), task.signal);
     if (task.signal.aborted) return;
-    token = key;
-    if (first) mailSession = pendingLogin?.key === key;
-    pendingLogin = null;
     const items = new Map((cursor ? sessions : []).map(s => [s.id, s]));
     for (const s of page.sessions) items.set(s.id, s);
     sessions = [...items.values()];
     nextList = page.nextCursor;
-    if (first) {
-      $("token").value = "";
-      if ($("token").type === "text") $("reveal").click();
-      search.value = "";
-      folded.clear();
-      select(sessions[0]);
-    } else if (!current && sessions.length) {
+    if (!current && sessions.length) {
       select(sessions[0]);
     } else {
-      // A live session may have changed directory or acquired a title.
-      // Keep its open transcript and unsent draft while updating the header.
       if (current && items.has(current.id)) {
         current = items.get(current.id);
         missingSession = false;
         renderHeader();
-      } else if (current && !nextList) {
-        // Only a complete list can distinguish a removed session from a
-        // selection that moved to a later page. Keep the user's draft.
+      } else if (current && !current.projectId && !nextList) {
+        // A session may have moved to a later page. Only a complete list
+        // can confirm its disappearance.
         missingSession = true;
         const draft = drafts.get(current.id);
         if (draft) delete draft.offer;
@@ -262,59 +276,112 @@ async function loadList(cursor, key = token) {
     }
   } catch (error) {
     if (listing !== task || task.signal.reason?.name === "AbortError") return;
-    if (error.status === 401) pendingLogin = null;
-    alertIn(errorNode, failure(task.signal.reason || error));
-    if (first) $("token").focus();
+    alertIn($("listError"), failure(task.signal.reason || error));
   } finally {
     clearTimeout(deadline);
     if (listing === task) {
       listing = null;
-      $("token").readOnly = false;
-      $("login").disabled = $("moreSessions").disabled = $("reloadList").disabled = false;
-      $("login").querySelector("span").textContent = loginLabel;
+      updateSend();
     }
   }
 }
 
-$("token").oninput = () => {
-  if ($("token").value.trim() !== pendingLogin?.code) pendingLogin = null;
-};
-$("reveal").onclick = () => {
-  const reveal = $("token").type === "password";
-  $("token").type = reveal ? "text" : "password";
-  action($("reveal"), reveal ? "hide" : "eye", reveal ? "隐藏令牌" : "显示令牌");
-};
-$("connect").onsubmit = e => {
-  e.preventDefault();
-  const key = $("token").value.trim();
-  if (!key) return alertIn($("notice"), "请输入访问令牌");
-  if (!listing) loadList(null, key);
-};
 $("moreSessions").onclick = () => loadList(nextList);
 $("reloadList").onclick = () => loadList();
-$("disconnect").onclick = () => {
+
+function lock() {
+  connected = false;
+  clearTimeout(queueTimer);
+  // An expired login stops background polling for all sessions.
+  // Keep unresolved receipts until the user checks the original conversation.
+  for (const pending of queued.values()) pending.until = 0;
+  for (const draft of drafts.values()) delete draft.offer;
   listing?.abort();
+  reading?.abort();
   sending?.abort();
-  sending = null;
-  if (mailSession) {
-    // Clear the page immediately. A disconnected device may not reach the
-    // proxy, in which case the short server-side lifetime still applies.
-    fetch("/api/v1/mail-login", {
-      method: "DELETE", headers: { Authorization: "Bearer " + token }, keepalive: true,
-    }).catch(() => {});
-    mailSession = false;
-  }
-  token = "";
-  sessions = examples;
-  nextList = null;
+  sending = reading = listing = null;
+  $("dialog").close();
+  sidebar(!mobile.matches);
+  $("moreSessions").disabled = $("reloadList").disabled = false;
+  $("older").disabled = $("reload").disabled = false;
+  document.body.classList.remove("connected");
+}
+
+function clear() {
+  lock();
+  configured = [];
+  sessions = [];
+  current = nextList = nextHistory = null;
   drafts.clear();
   queued.clear();
   folded.clear();
-  search.value = "";
+  search.value = message.value = "";
   alertIn($("listError"));
+  alertIn($("notice"));
+  log.replaceChildren();
+  $("choices").replaceChildren();
+  $("projects").replaceChildren();
+  renderHeader();
+  updateSend();
+}
+
+function preview() {
+  clear();
+  sessions = examples;
   select(examples[0]);
-  sidebar(!mobile.matches);
-};
+}
+
+function newSession(project) {
+  if (!connected || sending) return;
+  $("dialog").close();
+  if (mobile.matches) sidebar(false);
+  search.value = "";
+  folded.delete(project.cwd);
+  select(projectDraft(project));
+  message.focus();
+}
+
+function chooseProject() {
+  if (!connected || sending) return;
+  $("dialogTitle").textContent = "选择项目";
+  $("details").hidden = $("instructions").hidden = true;
+  $("chooseProject").hidden = false;
+  const choices = $("choices");
+  choices.replaceChildren();
+  if (!configured.length) {
+    choices.append(el("p", "", "尚未配置可新建会话的项目。启动代理时用 -project 指定项目目录。"));
+  }
+  for (const project of configured) {
+    const button = el("button");
+    const label = el("span", "", project.name);
+    label.append(el("small", "", project.cwd));
+    button.append(icon("folder"), label, icon("right"));
+    button.onclick = () => newSession(project);
+    choices.append(button);
+  }
+  $("dialog").showModal();
+}
+
+$("quickNew").onclick = $("newSession").onclick = chooseProject;
+
+function welcome() {
+  const box = el("div", "welcome");
+  box.append(icon("folder"));
+  if (current?.projectId && missingSession) {
+    box.append(el("h2", "", folder(current)), el("p", "", "此项目无法再新建会话。"));
+  } else if (current?.projectId) {
+    box.append(el("h2", "", "在 " + folder(current) + " 开始新会话"),
+      el("p", "", current.cwd), el("p", "", "发送第一条消息时，将创建独立的 " + agentName(current) + " 会话。"));
+  } else if (configured.length) {
+    const pick = el("button", "primary", "选择项目");
+    pick.onclick = chooseProject;
+    box.append(el("h2", "", "开始新会话"), el("p", "", "选择一个项目，发送你的第一条消息。"), pick);
+  } else {
+    box.append(el("h2", "", "暂无会话"),
+      el("p", "", "尚未配置可新建会话的项目。启动代理时用 -project 指定项目目录，或在原应用中创建会话后刷新列表。"));
+  }
+  log.replaceChildren(box);
+}
 
 function renderHeader() {
   $("title").textContent = current?.title || current?.id || "暂无会话";
@@ -324,30 +391,33 @@ function renderHeader() {
   document.querySelector(".crumb").hidden = $("info").hidden = !current;
 }
 
-function select(session) {
+function select(session, missing = false) {
   if (sending) return alertIn($("notice"), "正在回复，完成后可切换会话");
   clearTimeout(queueTimer);
   reading?.abort();
   reading = null;
   current = session;
-  missingSession = false;
+  missingSession = missing;
   nextHistory = null;
   alertIn($("notice"));
   log.replaceChildren();
   $("older").hidden = true;
   renderHeader();
-  document.body.classList.toggle("connected", !!token);
-  $("listTitle").textContent = token ? "项目会话" : "示例项目";
-  $("status").textContent = token ? "已连接" : "未连接";
-  $("example").hidden = $("help").hidden = $("connect").hidden = $("hint").hidden = !!token;
-  $("reloadList").hidden = $("disconnect").hidden = !token;
-  $("composer").hidden = $("reload").hidden = !token || !session;
+  document.body.classList.toggle("connected", connected);
+  $("listTitle").textContent = connected ? "项目会话" : "示例项目";
+  $("status").textContent = connected ? "已连接" : "未连接";
+  $("example").hidden = $("help").hidden = $("backToLogin").hidden = connected;
+  $("newSession").hidden = $("quickNew").hidden = $("reloadList").hidden = $("disconnect").hidden = !connected;
+  $("composer").hidden = !connected || !session;
+  $("reload").hidden = !connected || !session || !!session.projectId;
   message.value = drafts.get(session?.id)?.text || "";
+  message.placeholder = session?.projectId ? "输入第一条消息…" : "输入消息，继续对话…";
+  message.disabled = !connected || !session;
   updateSend();
   renderProjects();
-  if (!session) {
-    log.append(el("p", "", "请先在原应用中创建会话，然后刷新会话列表。"));
-  } else if (!token) {
+  if (!session || session.projectId) {
+    welcome();
+  } else if (!connected) {
     log.append(userMessage(session.question), assistant(session, session.answer).row);
     scroll.scrollTop = 0;
   } else {
@@ -404,7 +474,7 @@ function reconcileQueue(turns) {
 function scheduleQueueCheck() {
   clearTimeout(queueTimer);
   const pending = queued.get(current?.id);
-  if (!pending || document.hidden || reading) return;
+  if (!connected || !pending || document.hidden || reading) return;
   const remaining = pending.until - Date.now();
   if (remaining <= 0) return;
   queueTimer = setTimeout(() => {
@@ -414,12 +484,13 @@ function scheduleQueueCheck() {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (!queued.has(current?.id)) return;
+  if (!connected || !queued.has(current?.id)) return;
   updateSend();
   scheduleQueueCheck();
 });
 
 async function loadHistory(cursor, background = false) {
+  if (!connected || !current || current.projectId) return;
   clearTimeout(queueTimer);
   const task = new AbortController();
   // A stalled poll must not keep the page locked past the tracking deadline.
@@ -438,7 +509,7 @@ async function loadHistory(cursor, background = false) {
     // Only read a few recent turns while waiting, then load the normal page
     // once the matching reply is present.
     const query = background ? "?limit=3" : pageQuery(cursor);
-    const page = await request("/" + encodeURIComponent(current.id) + "/history" + query, task.signal);
+    const page = await request("/sessions/" + encodeURIComponent(current.id) + "/history" + query, task.signal);
     if (task.signal.aborted) return;
     if (page.sessionId !== current.id) throw new Error("会话不匹配，请刷新列表");
     const delivered = reconcileQueue(page.turns);
@@ -457,8 +528,7 @@ async function loadHistory(cursor, background = false) {
     message.disabled = false;
   } catch (error) {
     if (reading !== task || task.signal.reason?.name === "AbortError") return;
-    if (pending && error.status === 401) pending.until = 0;
-    else if (background) return;
+    if (background) return;
     if (initial) log.replaceChildren(el("p", "", "读取失败，请点击右上角刷新"));
     alertIn($("notice"), failure(task.signal.reason || error));
   } finally {
@@ -480,7 +550,15 @@ function updateSend() {
   const offer = !missingSession && drafts.get(current?.id)?.offer;
   const expired = pending && pending.until <= Date.now();
   $("unavailable").hidden = !missingSession;
-  $("send").disabled = missingSession || !!pending || !!reading || message.disabled || !message.value.trim();
+  if (missingSession) {
+    $("unavailable").textContent = current?.projectId
+      ? "项目已不在配置列表中，已暂停发送。请复制保存草稿后再切换项目。"
+      : "当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。";
+  }
+  $("newSession").disabled = $("quickNew").disabled = !!sending;
+  $("projects").inert = !!sending;
+  $("moreSessions").disabled = $("reloadList").disabled = !!sending || !!listing;
+  $("send").disabled = !connected || !!sending || missingSession || !!pending || !!reading || message.disabled || !message.value.trim();
   $("queuePanel").hidden = !pending && !offer;
   $("enqueue").hidden = !offer;
   $("enqueue").disabled = !!sending || !!reading || message.disabled;
@@ -505,7 +583,7 @@ $("stopTracking").onclick = () => {
 $("enqueue").onclick = async () => {
   const id = current.id;
   const { text, offer: requestId } = drafts.get(id) || {};
-  if (sending || reading || missingSession || !token || !requestId || text !== message.value) return;
+  if (sending || reading || missingSession || !connected || !requestId || text !== message.value) return;
   const task = new AbortController();
   sending = task;
   message.disabled = $("older").disabled = $("reload").disabled = true;
@@ -515,7 +593,7 @@ $("enqueue").onclick = async () => {
   // Leave time to reconcile an uncertain submission against the original thread.
   const receiptTimeout = setTimeout(() => task.abort(), 30000);
   try {
-    const response = await request("/" + encodeURIComponent(id) + "/queue", task.signal, { text, requestId });
+    const response = await request("/sessions/" + encodeURIComponent(id) + "/queue", task.signal, { text, requestId });
     const receipt = await response.json();
     if (task.signal.aborted) return;
     if (response.status !== 202 || receipt.sessionId !== id || receipt.requestId !== requestId || !receipt.queueId) {
@@ -563,9 +641,12 @@ function newRequestId() {
 $("composer").onsubmit = async e => {
   e.preventDefault();
   const text = message.value;
-  if (sending || reading || missingSession || !token || !current || queued.has(current.id) || message.disabled || !text.trim()) return;
+  if (sending || reading || missingSession || !connected || !current || queued.has(current.id) || message.disabled || !text.trim()) return;
   const data = { text };
-  if (current.agent === "dsh") {
+  const projectId = current.projectId;
+  // An older list response cannot contain the ID about to be created.
+  if (projectId) listing?.abort();
+  if (!projectId && current.agent === "dsh") {
     const prior = drafts.get(current.id)?.retry;
     data.requestId = prior?.text === text ? prior.requestId : newRequestId();
     drafts.set(current.id, { text, retry: data });
@@ -580,7 +661,7 @@ $("composer").onsubmit = async e => {
   alertIn($("notice"));
   const question = userMessage(text);
   const answer = assistant(current);
-  log.querySelector(":scope > p")?.remove();
+  log.querySelector(":scope > p, :scope > .welcome")?.remove();
   log.append(question, answer.row);
   scroll.scrollTop = scroll.scrollHeight;
   // Both adapters allow five minutes per turn. If the network stalls beyond
@@ -589,12 +670,38 @@ $("composer").onsubmit = async e => {
     task.abort(new DOMException("等待回复超时，请刷新对话核对发送结果", "TimeoutError"));
   }, 330000);
   try {
-    const response = await request("/" + encodeURIComponent(current.id) + "/messages", task.signal, data);
+    const path = projectId
+      ? "/projects/" + encodeURIComponent(projectId) + "/sessions"
+      : "/sessions/" + encodeURIComponent(current.id) + "/messages";
+    const response = await request(path, task.signal, data);
+    if (sending !== task) return;
     const result = await readReply(response, current, text => {
       const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
       answer.content.textContent = text;
       answer.content.classList.remove("thinking");
       if (pinned) scroll.scrollTop = scroll.scrollHeight;
+    }, event => {
+      if (sending !== task || !current.projectId || !event.sessionId || event.cwd !== current.cwd ||
+          sessions.some(s => s.id === event.sessionId)) {
+        throw new Error("新会话信息不匹配，请刷新列表核对。");
+      }
+      // From this point any retry belongs to the newly created native ID.
+      const draft = drafts.get(current.id);
+      drafts.delete(current.id);
+      current = {
+        id: event.sessionId, title: text.trim().split("\n")[0].slice(0, 80),
+        cwd: event.cwd, agent: current.agent, updatedAt: Math.floor(Date.now() / 1000),
+      };
+      if (current.agent === "dsh" && event.requestId) {
+        data.requestId = event.requestId;
+        draft.retry = data;
+      }
+      drafts.set(current.id, draft);
+      sessions.unshift(current);
+      $("reload").hidden = false;
+      renderHeader();
+      renderProjects();
+      return current;
     });
     if (sending !== task) return;
     const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
@@ -608,7 +715,13 @@ $("composer").onsubmit = async e => {
     message.value = text;
     question.remove();
     answer.row.remove();
-    if (current.agent === "codex" && error.offer) {
+    if (current.projectId) {
+      welcome();
+      const reason = error.status && error.status < 500
+        ? failure(error)
+        : "未能确认新会话是否已创建，请先刷新会话列表核对，避免重复创建。";
+      alertIn($("notice"), reason);
+    } else if (!projectId && current.agent === "codex" && error.offer) {
       drafts.set(current.id, { text, offer: error.offer });
     } else {
       alertIn($("notice"), failure(task.signal.reason || error));
@@ -619,9 +732,10 @@ $("composer").onsubmit = async e => {
       sending = null;
       message.disabled = $("older").disabled = $("reload").disabled = false;
       updateSend();
+      if (projectId) renderProjects();
       if (!mobile.matches) message.focus();
     }
   }
 };
 
-select(examples[0]);
+const login = setupLogin({ enter, lock, clear, preview });

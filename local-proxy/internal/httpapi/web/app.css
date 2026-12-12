@@ -35,9 +35,34 @@ input::placeholder, textarea::placeholder { color: var(--faint) }
 .primary { background: var(--primary); color: white; border-radius: 10px; min-height: 40px; padding: 0 18px; font-weight: 500; white-space: nowrap; box-shadow: 0 2px 4px #382f9721 }
 .primary:hover:enabled { filter: brightness(1.1) }
 .primary svg { stroke-width: 2 }
+/* Sign in before showing any conversation or message controls. */
+body.locked > :is(.skip, aside, main, #scrim), body:not(.locked) #loginPage { display: none !important }
+#loginPage { flex: 1; min-width: 0; display: flex; overflow: auto; padding: 34px 16px max(34px,env(safe-area-inset-bottom)); background: radial-gradient(ellipse at 50% 12%, var(--tint), transparent 68%), var(--side) }
+.login-card { margin: auto; display: flex; flex-direction: column; align-items: center; width: min(100%,420px); padding: 36px 34px 24px; border-radius: 24px; border: 1px solid var(--line); background: var(--paper); box-shadow: 0 16px 60px #3329760d, var(--lift) }
+#loginTitle { font: 650 24px/1.4 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: -.5px; margin-top: 11px }
+.address { display: flex; gap: 7px; align-items: center; color: var(--muted); margin: 7px 0 28px; font-size: 13px; overflow-wrap: anywhere; max-width: 100% }
+.address svg, #preview svg { width: 16px; height: 16px }
+#connect, #retryPanel, .login-card .primary, #loginNotice { width: 100% }
+#loginStatus { padding-bottom: 16px; color: var(--muted) }
+.login-label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 9px; color: var(--second); font-weight: 500; font-size: 13.5px }
+#guide { color: var(--accent); font-size: 13px; white-space: nowrap }
+#guide:hover { text-decoration: underline }
+.credential { display: flex; align-items: center; gap: 10px; padding: 0 7px 0 14px; color: var(--muted); border: 1px solid var(--border); border-radius: 11px }
+.credential:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #6454ef14 }
+#token { height: 46px; color: var(--text) }
+#hint { color: var(--muted); font-size: 12.5px; margin: 10px 0 20px; line-height: 1.65 }
+#tokenHelp { display: block }
+.login-card .primary { min-height: 46px; font-size: 15px; gap: 9px }
+#preview, #cancelLogin { margin-top: 16px; gap: 4px }
+#backToLogin { display: flex; margin: 0 auto }
 /* Project navigation */
 aside { width: clamp(274px,22.2vw,336px); flex: none; display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--line) }
 .brand { padding: 0 18px 0 21px; height: 78px; display: flex; align-items: center; gap: 9px; color: var(--text); font: 700 22px/1 "Segoe UI", Arial, sans-serif; letter-spacing: -.8px; flex: none }
+.new-session { margin: 0 19px 7px; flex: none; font-weight: 550; justify-content: flex-start; color: var(--accent); background: var(--tint); padding: 10px 12px; border-radius: 10px; gap: 9px }
+.new-session:hover { box-shadow: inset 0 0 0 1px var(--accent) }
+.project-head { display: flex; align-items: center; gap: 2px }
+.project-head .icon { color: var(--muted) }
+.project-head .icon:hover { color: var(--accent) }
 .brand .icon, .connection .icon { margin-left: auto; color: var(--muted) }
 .search { display: flex; margin: 5px 19px 22px; padding: 0 11px; align-items: center; gap: 9px; height: 40px; flex: none; color: var(--muted); background: var(--paper); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 1px 2px #23295304 }
 .search svg { width: 17px }
@@ -121,18 +146,11 @@ footer { padding: 12px 0 max(20px,env(safe-area-inset-bottom)); flex: none }
 .box, .search:focus-within { border: 1px solid var(--border); background: var(--paper); box-shadow: var(--lift) }
 .box { border-radius: 17px; padding: 12px }
 .box:focus-within, .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #6454ef14 }
-#connect { display: flex; align-items: center; gap: 12px; padding-left: 20px }
-#connect > svg { color: var(--muted) }
-#connect input { height: 40px }
-#connect .icon { color: var(--muted) }
-#hint { color: var(--muted); font-size: 12px; text-align: center; margin-top: 12px }
-#guide { color: var(--accent); margin-left: 4px }
-#guide:hover { text-decoration: underline }
 textarea { font-size: 15px; display: block; resize: none; field-sizing: content; min-height: 40px; max-height: min(22dvh, 170px); padding: 3px 6px; width: 100% }
 .toolbar { display: flex; align-items: center; gap: 6px; color: var(--second); padding-left: 6px; font-size: 13px }
 .toolbar span { margin: 0 8px 0 auto; font-size: 12px; color: var(--muted) }
 #send { width: 36px; min-height: 36px; padding: 0 }
-#notice, #unavailable { padding: 10px 14px; border-radius: 10px; color: var(--error); background: var(--warning); font-size: 13px; margin-bottom: 10px; max-height: 15dvh; overflow: auto; overflow-wrap: anywhere }
+#loginNotice, #notice, #unavailable { padding: 10px 14px; border-radius: 10px; color: var(--error); background: var(--warning); font-size: 13px; margin-bottom: 10px; max-height: 15dvh; overflow: auto; overflow-wrap: anywhere }
 #queuePanel { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding: 10px 12px; color: var(--second); background: var(--tint); font-size: 13px; border-radius: 12px }
 #queuePanel > div { min-width: 0 }
 #queuePanel button { flex: none; padding: 0 13px; min-height: 38px }
@@ -143,6 +161,17 @@ dialog { color: var(--text); border: 1px solid var(--line); background: var(--pa
 dialog::backdrop, #scrim { background: #10142655 }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px }
 .dialog-head h2 { font-size: 18px }
+#choices { display: grid; gap: 6px; margin-top: 16px }
+#choices button { display: flex; align-items: center; justify-content: flex-start; text-align: left; gap: 12px; padding: 12px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 12px }
+#choices button:hover { background: var(--side); border-color: var(--border) }
+#choices button > svg, .welcome > svg { color: var(--accent); fill: var(--tint) }
+#choices button > svg:last-child { margin-left: auto; color: var(--muted); fill: none }
+#choices small { display: block; color: var(--muted); margin-top: 2px; font-size: 12.5px }
+.welcome { display: flex; flex-direction: column; align-items: center; text-align: center; margin: clamp(8px,14dvh,170px) auto 0; max-width: 100%; gap: 9px; overflow-wrap: anywhere }
+.welcome > svg { width: 42px; height: 42px; stroke-width: 1.35 }
+.welcome h2 { font-size: 21px; font-weight: 600; line-height: 1.5 }
+.welcome p { color: var(--muted); font-size: 14px; max-width: 100% }
+.welcome button { margin-top: 12px }
 dialog p, dd { color: var(--second); margin-top: 10px; overflow-wrap: anywhere }
 dialog pre { border-radius: 8px; padding: 10px; background: var(--side); margin-top: 10px }
 dt { margin-top: 14px; color: var(--muted); font-size: 12px }
@@ -150,7 +179,7 @@ dd { margin-top: 2px; user-select: all }
 #toast { position: fixed; bottom: 130px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--paper); padding: 7px 16px; border-radius: 20px; font-size: 13px; pointer-events: none }
 #toast:empty { display: none }
 @media (min-width: 801px) {
-  body:not(.closed) #open, .closed aside { display: none }
+  body:not(.closed) #open, body:not(.closed) #quickNew, .closed aside { display: none }
 }
 @media (min-width: 801px) and (max-height: 760px) {
   header, .brand { height: 62px }
@@ -169,7 +198,7 @@ dd { margin-top: 2px; user-select: all }
 }
 @media (max-width: 800px) {
   aside { display: none; width: min(324px, 87vw); position: fixed; inset: 0 auto 0 0; z-index: 3; padding: env(safe-area-inset-top) 0 0 env(safe-area-inset-left) }
-  .drawer .skip { display: none }
+  .drawer #quickNew, .drawer .skip { display: none }
   .drawer aside { display: flex }
   .drawer #scrim { display: block !important; position: fixed; inset: 0; z-index: 2 }
   header { height: 60px; gap: 7px; padding: 0 10px }
@@ -194,10 +223,10 @@ dd { margin-top: 2px; user-select: all }
   .answer .content, .copy { margin-left: -39px }
   .answer .content { margin-top: 12px }
   .snippet pre { padding: 12px; font-size: 12px }
-  #connect { padding: 7px 8px 7px 12px; gap: 4px; border-radius: 14px }
-  #connect > svg, #connect .primary svg { display: none }
-  #connect .primary { font-size: 13px; padding: 0 11px }
-  #connect input::placeholder { font-size: 13.5px }
-  #hint { font-size: 11.5px; margin-top: 9px }
+  .login-card { padding: 28px 21px 18px; border-radius: 20px }
+  #hint { font-size: 12px }
+  #loginPage { padding-inline: 14px }
+  #token::placeholder { font-size: 14px }
+  .welcome h2 { font-size: 18px }
   footer { padding: 6px 0 max(12px,env(safe-area-inset-bottom)) }
 }

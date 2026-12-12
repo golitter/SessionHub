@@ -129,7 +129,7 @@ func (m *startupMail) send(ctx context.Context, address string, lan bool, code s
 	if lan {
 		scope = "仅在可信局域网内打开。HTTP 连接未加密。"
 	}
-	body := fmt.Sprintf("SessionHub 已启动。%s\n\nhttp://%s/\n\n一次性登录码\n%s\n\n请在网页底部粘贴登录码并连接。登录码自启动起 %d 分钟内有效，只能使用一次。登录后可使用 1 小时，请勿转发。", scope, address, code, int(httpapi.MailCodeLifetime/time.Minute))
+	body := fmt.Sprintf("SessionHub 已启动。%s\n\nhttp://%s/\n\n一次性登录码\n%s\n\n请打开上方网址，在登录页粘贴登录码并连接。登录码自启动起 %d 分钟内有效，只能使用一次。登录后可使用 1 小时，请勿转发。", scope, address, code, int(httpapi.MailCodeLifetime/time.Minute))
 	if err := os.WriteFile(filepath.Join(dir, "body.txt"), []byte(body), 0600); err != nil {
 		return errors.New("cannot prepare startup email")
 	}

@@ -155,7 +155,7 @@ export function historyRows(session, turns) {
 
 // Network chunks can split a JSON line or a UTF-8 character. A completed
 // Codex item replaces its deltas. DSH emits only completed items.
-export async function readReply(response, session, update) {
+export async function readReply(response, session, update, onCreated) {
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "", partial = "", final = "", terminal;
   for (;;) {
@@ -175,6 +175,12 @@ export async function readReply(response, session, update) {
     for (const line of lines) {
       if (!line.trim() || terminal) continue;
       const event = JSON.parse(line);
+      if (session.projectId) {
+        if (event.type !== "session.created") throw new Error("未收到新会话 ID，请刷新列表核对。");
+        session = onCreated(event);
+        continue;
+      }
+      if (event.type === "session.created") throw new Error("收到重复的新会话 ID，请刷新列表核对。");
       const params = event.params || {};
       if ((event.sessionId && event.sessionId !== session.id) || (params.threadId && params.threadId !== session.id)) {
         throw new Error("收到其他会话的回复，已停止读取");
