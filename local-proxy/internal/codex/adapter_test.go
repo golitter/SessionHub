@@ -26,7 +26,7 @@ func TestMain(m *testing.M) {
 }
 
 func fakeAppServer() error {
-	for _, key := range []string{"SESSIONHUB_TOKEN", "SESSIONHUB_MAIL_CONFIG"} {
+	for _, key := range []string{"SESSIONHUB_TOKEN", "SESSIONHUB_PROXY_TOKEN", "SESSIONHUB_MAIL_CONFIG"} {
 		if _, inherited := os.LookupEnv(key); inherited {
 			return fmt.Errorf("Codex App Server inherited %s", key)
 		}
@@ -330,6 +330,7 @@ func TestReadSessionHistoryPassesPaginationAndPreservesTurns(t *testing.T) {
 
 func TestAppServerDoesNotInheritProxyToken(t *testing.T) {
 	t.Setenv("SESSIONHUB_TOKEN", "proxy-test-token")
+	t.Setenv("SESSIONHUB_PROXY_TOKEN", strings.Repeat("R", 32))
 	t.Setenv("SESSIONHUB_MAIL_CONFIG", "private-notification-config")
 	adapter := testAdapter(t, "initialize")
 	connection, err := adapter.open(context.Background())

@@ -24,7 +24,8 @@ import (
 func fakeAgently() int {
 	dir := os.Getenv("SESSIONHUB_TEST_AGENTLY")
 	mode := os.Getenv("SESSIONHUB_TEST_MAIL_MODE")
-	if os.Getenv("SESSIONHUB_TOKEN") != "" || os.Getenv("SESSIONHUB_MAIL_CONFIG") != "" || os.Getenv("AGENTLY_WORKSPACE") != "test-monitor" {
+	if os.Getenv("SESSIONHUB_TOKEN") != "" || os.Getenv("SESSIONHUB_PROXY_TOKEN") != "" ||
+		os.Getenv("SESSIONHUB_MAIL_CONFIG") != "" || os.Getenv("AGENTLY_WORKSPACE") != "test-monitor" {
 		return 1
 	}
 	if os.Args[1] == "+me" {
@@ -94,6 +95,7 @@ func testMailSettings(t *testing.T, mode string) string {
 	}
 	t.Setenv("SESSIONHUB_MAIL_CONFIG", path)
 	t.Setenv("SESSIONHUB_TOKEN", "test-proxy-only")
+	t.Setenv("SESSIONHUB_PROXY_TOKEN", testProxyToken)
 	t.Setenv("AGENTLY_WORKSPACE", "unrelated-default")
 	t.Setenv("SESSIONHUB_TEST_AGENTLY", dir)
 	t.Setenv("SESSIONHUB_TEST_MAIL_MODE", mode)
@@ -191,7 +193,7 @@ func TestServeEmailsOnlyAfterBothBinds(t *testing.T) {
 			dir := testMailSettings(t, mode)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if err := serve(ctx, nil, "127.0.0.1:0", "127.0.0.1", io.Discard, nil); err == nil {
+			if err := serve(ctx, nil, serveConfig{listen: "127.0.0.1:0", lanIP: "127.0.0.1"}, io.Discard, nil); err == nil {
 				t.Fatal("second bind unexpectedly succeeded")
 			}
 			if _, err := os.Stat(filepath.Join(dir, "deliveries")); !errors.Is(err, os.ErrNotExist) {
@@ -201,7 +203,7 @@ func TestServeEmailsOnlyAfterBothBinds(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				defer writer.Close()
-				done <- serve(ctx, nil, "127.0.0.1:0", "::1", writer, nil)
+				done <- serve(ctx, nil, serveConfig{listen: "127.0.0.1:0", lanIP: "::1"}, writer, nil)
 			}()
 			defer func() {
 				cancel()

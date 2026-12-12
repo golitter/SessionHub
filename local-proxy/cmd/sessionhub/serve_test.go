@@ -23,7 +23,7 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeAgently())
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--profile" {
-		for _, key := range []string{"SESSIONHUB_TOKEN", "SESSIONHUB_MAIL_CONFIG"} {
+		for _, key := range []string{"SESSIONHUB_TOKEN", "SESSIONHUB_PROXY_TOKEN", "SESSIONHUB_MAIL_CONFIG"} {
 			if _, present := os.LookupEnv(key); present {
 				os.Exit(4)
 			}
@@ -64,6 +64,7 @@ func TestServeHostLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SESSIONHUB_TOKEN", "sessionhub-test")
+	t.Setenv("SESSIONHUB_PROXY_TOKEN", testProxyToken)
 	for _, mode := range []string{"host exit", "normal shutdown"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -140,7 +141,7 @@ func TestHostExitCancelsOutstandingRequest(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer writer.Close()
-		done <- serve(ctx, host, "127.0.0.1:0", "", writer, host.exit)
+		done <- serve(ctx, host, serveConfig{listen: "127.0.0.1:0"}, writer, host.exit)
 	}()
 	line, err := bufio.NewReader(reader).ReadString('\n')
 	if err != nil {
@@ -183,7 +184,7 @@ func TestServeSecondAddressSharesPortAndToken(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer writer.Close()
-		done <- serve(ctx, nil, "127.0.0.1:0", "::1", writer, nil)
+		done <- serve(ctx, nil, serveConfig{listen: "127.0.0.1:0", lanIP: "::1"}, writer, nil)
 	}()
 	var urls []string
 	var token string
@@ -257,7 +258,7 @@ func TestServeSecondBindFailureReleasesLoopback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	// Cause the second bind to collide with the first.
-	if err := serve(ctx, nil, address, "127.0.0.1", io.Discard, nil); err == nil {
+	if err := serve(ctx, nil, serveConfig{listen: address, lanIP: "127.0.0.1"}, io.Discard, nil); err == nil {
 		t.Fatal("proxy started after a failed second bind")
 	}
 	retry, err := net.Listen("tcp", address)

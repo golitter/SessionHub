@@ -32,6 +32,12 @@ func NewHandler(adapter session.Adapter, token string) http.Handler {
 }
 
 func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailLogin, projects ...Project) http.Handler {
+	return WithAuthentication(NewRoutes(adapter, projects...), token, login)
+}
+
+// NewRoutes provides only the business API for authenticated transports.
+// Wrap it with WithAuthentication before serving it on a local listener.
+func NewRoutes(adapter session.Adapter, projects ...Project) http.Handler {
 	api := &api{adapter: adapter, projects: append([]Project{}, projects...), active: make(map[string]bool), offers: make(map[string]queueOffer)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/projects", api.listProjects)
@@ -40,6 +46,10 @@ func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailL
 	mux.HandleFunc("GET /api/v1/sessions/{id}/history", api.history)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", api.send)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/queue", api.enqueue)
+	return mux
+}
+
+func WithAuthentication(routes http.Handler, token string, login *MailLogin) http.Handler {
 	authorization := []byte("Bearer " + token)
 	browsers := newBrowserSessions(login)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +69,7 @@ func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailL
 			writeError(w, http.StatusUnauthorized, "a SessionHub bearer token is required")
 			return
 		}
-		mux.ServeHTTP(w, r)
+		routes.ServeHTTP(w, r)
 	})
 }
 

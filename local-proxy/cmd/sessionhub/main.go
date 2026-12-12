@@ -20,13 +20,14 @@ import (
 	"sessionhub/local-proxy/internal/codex"
 	"sessionhub/local-proxy/internal/dsh"
 	"sessionhub/local-proxy/internal/httpapi"
+	"sessionhub/local-proxy/internal/relay"
 	"sessionhub/local-proxy/internal/session"
 	"sessionhub/web"
 )
 
 const usage = `SessionHub local session proxy
 
-  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP] [-projects FILE | -project DIR ...] [-codex-socket PATH]
+  sessionhub serve [-listen 127.0.0.1:3210] [-lan PRIVATE_IP] [-projects FILE | -project DIR ...] [-codex-socket PATH] [-server URL -proxy-id NAME]
   sessionhub list [-cwd DIR] [-limit N] [-cursor CURSOR]
   sessionhub history [-limit N] [-cursor CURSOR] SESSION_ID
   sessionhub send [-request-id ID] SESSION_ID "MESSAGE"
@@ -40,6 +41,9 @@ const usage = `SessionHub local session proxy
   Relative paths in a file are resolved from its directory.
   -codex-socket uses an existing Codex Unix socket instead of starting -codex.
   serve uses SESSIONHUB_TOKEN or prints a newly generated token to stderr.
+  -server connects to a loopback ws:// address or a wss:// server.
+  Pair it with -proxy-id and set SESSIONHUB_PROXY_TOKEN to at least 32
+  visible ASCII characters, distinct from SESSIONHUB_TOKEN.
   Optional Agently Mail startup notifications use sessionhub/startup-mail.json
   in your user config directory. SESSIONHUB_MAIL_CONFIG accepts an absolute path or off.`
 
@@ -72,10 +76,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		})
 	}
 	var page session.PageOptions
-	var listen, lanIP, cwd, projectFile, codexSocket string
+	var cwd, projectFile, codexSocket, server, proxyID string
 	var projectDirs []string
-	var projects []httpapi.Project
+	var cfg serveConfig
+	var connect bool
 	if command == "serve" {
+		flags.Func("server", "SessionHub server WebSocket URL", func(value string) error {
+			server, connect = value, true
+			return nil
+		})
+		flags.Func("proxy-id", "proxy name on the server", func(value string) error {
+			proxyID, connect = value, true
+			return nil
+		})
 		flags.Func("codex-socket", "absolute path to an existing shared Codex Unix socket", func(path string) error {
 			if codexSocket != "" || strings.TrimSpace(path) == "" {
 				return errors.New("provide a single -codex-socket path")
@@ -94,13 +107,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			projectDirs = append(projectDirs, dir)
 			return nil
 		})
-		flags.StringVar(&listen, "listen", "127.0.0.1:3210", "loopback IP and port")
+		flags.StringVar(&cfg.listen, "listen", "127.0.0.1:3210", "loopback IP and port")
 		flags.Func("lan", "also listen on this private IP on a trusted LAN", func(value string) error {
 			ip := net.ParseIP(value)
 			if !ip.IsPrivate() {
 				return errors.New("use a private IP without a port, for example 192.168.1.5")
 			}
-			lanIP = ip.String()
+			cfg.lanIP = ip.String()
 			return nil
 		})
 	}
@@ -122,9 +135,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if len(positionals) != 0 {
 			return errors.New("serve takes flags only")
 		}
-		host, _, err := net.SplitHostPort(listen)
+		host, _, err := net.SplitHostPort(cfg.listen)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
 			return errors.New("-listen requires a loopback IP address and port, for example 127.0.0.1:3210")
+		}
+		if connect {
+			token := os.Getenv("SESSIONHUB_PROXY_TOKEN")
+			cfg.relay, err = relay.New(server, proxyID, *agent, token)
+			if err != nil {
+				return err
+			}
+			if token == os.Getenv("SESSIONHUB_TOKEN") {
+				return errors.New("SESSIONHUB_PROXY_TOKEN must differ from SESSIONHUB_TOKEN")
+			}
 		}
 		if codexSocket != "" {
 			if *agent != "codex" || *codexPath != "" {
@@ -134,7 +157,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return err
 			}
 		}
-		projects, err = loadProjects(*agent, projectFile, projectDirs)
+		cfg.projects, err = loadProjects(*agent, projectFile, projectDirs)
 		if err != nil {
 			return err
 		}
@@ -181,7 +204,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var err error
 	switch command {
 	case "serve":
-		return serve(ctx, adapter, listen, lanIP, stderr, hostExit, projects...)
+		return serve(ctx, adapter, cfg, stderr, hostExit)
 	case "list":
 		result, err = adapter.ListSessions(ctx, cwd, page)
 	case "history":
@@ -210,7 +233,14 @@ func privateClients(next http.Handler) http.Handler {
 	})
 }
 
-func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, stderr io.Writer, hostExit <-chan error, projects ...httpapi.Project) error {
+type serveConfig struct {
+	listen   string
+	lanIP    string
+	projects []httpapi.Project
+	relay    *relay.Client
+}
+
+func serve(ctx context.Context, adapter session.Adapter, cfg serveConfig, stderr io.Writer, hostExit <-chan error) error {
 	token := os.Getenv("SESSIONHUB_TOKEN")
 	generated := token == ""
 	if generated {
@@ -223,15 +253,15 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 	if strings.ContainsAny(token, " \t\r\n") {
 		return errors.New("SESSIONHUB_TOKEN must be a single token without spaces")
 	}
-	listener, err := net.Listen("tcp", address)
+	listener, err := net.Listen("tcp", cfg.listen)
 	if err != nil {
 		return err
 	}
 	listeners := []net.Listener{listener}
-	if lanIP != "" {
+	if cfg.lanIP != "" {
 		// Reuse the port actually assigned, even when -listen specifies :0.
 		_, port, _ := net.SplitHostPort(listener.Addr().String())
-		lan, err := net.Listen("tcp", net.JoinHostPort(lanIP, port))
+		lan, err := net.Listen("tcp", net.JoinHostPort(cfg.lanIP, port))
 		if err != nil {
 			listener.Close()
 			return fmt.Errorf("listen on LAN: %w", err)
@@ -244,9 +274,11 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 	if mailer != nil {
 		login, code, mailErr = httpapi.NewMailLogin()
 	}
-	// Both addresses share the write lock and the one-time login.
-	handler := web.WithAPI(httpapi.NewHandlerWithMailLogin(adapter, token, login, projects...))
-	if lanIP != "" {
+	// All transports share per-session writes and queue offers. Login and
+	// browser endpoints are available only through the HTTP listeners.
+	routes := httpapi.NewRoutes(adapter, cfg.projects...)
+	handler := web.WithAPI(httpapi.WithAuthentication(routes, token, login))
+	if cfg.lanIP != "" {
 		handler = privateClients(handler)
 	}
 	lifetime, stop := context.WithCancel(ctx)
@@ -259,7 +291,7 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 		BaseContext:       func(net.Listener) context.Context { return lifetime },
 	}
 	fmt.Fprintf(stderr, "SessionHub listening at http://%s\n", listener.Addr())
-	if lanIP != "" {
+	if cfg.lanIP != "" {
 		fmt.Fprintf(stderr, "SessionHub LAN at http://%s\n", listeners[1].Addr())
 		fmt.Fprintln(stderr, "HTTP is unencrypted. Only share access on a trusted LAN.")
 	}
@@ -271,6 +303,14 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 	for _, listener := range listeners {
 		go func() { serveErr <- server.Serve(listener) }()
 	}
+	if cfg.relay != nil {
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			cfg.relay.Run(lifetime, routes)
+		}()
+		defer func() { <-finished }()
+	}
 	if mailErr != nil {
 		fmt.Fprintf(stderr, "SessionHub startup email skipped: %v\n", mailErr)
 	} else if mailer != nil && ctx.Err() == nil {
@@ -280,7 +320,7 @@ func serve(ctx context.Context, adapter session.Adapter, address, lanIP string, 
 		finished := make(chan struct{})
 		go func() {
 			defer close(finished)
-			if err := mailer.send(lifetime, target, lanIP != "", code); err != nil {
+			if err := mailer.send(lifetime, target, cfg.lanIP != "", code); err != nil {
 				login.Revoke()
 				if lifetime.Err() == nil {
 					fmt.Fprintf(stderr, "SessionHub startup email failed: %v\n", err)

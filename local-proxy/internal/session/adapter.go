@@ -59,7 +59,8 @@ func CheckProject(requested, actual string) error {
 func AgentEnvironment(env []string) []string {
 	return slices.DeleteFunc(env, func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, "SESSIONHUB_TOKEN") || strings.EqualFold(key, "SESSIONHUB_MAIL_CONFIG")
+		return strings.EqualFold(key, "SESSIONHUB_TOKEN") || strings.EqualFold(key, "SESSIONHUB_PROXY_TOKEN") ||
+			strings.EqualFold(key, "SESSIONHUB_MAIL_CONFIG")
 	})
 }
 
