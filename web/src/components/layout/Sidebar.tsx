@@ -186,7 +186,10 @@ export function Sidebar({ search, collapse, close, choose, guide, create, select
                       onClick={() => (s.projectId && project ? create(project) : select(s))}
                     >
                       {s.projectId ? <SquarePen /> : <MessageSquare />}
-                      <span>{s.title || s.id}</span>
+                      <span>
+                        {s.readOnly && "子会话 · "}
+                        {s.blank && s.title === s.id ? "空白会话" : s.title || s.id}
+                      </span>
                       <small>{s.projectId ? "草稿" : updated(s)}</small>
                     </Button>
                   ))}

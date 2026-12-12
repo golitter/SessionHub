@@ -1,6 +1,6 @@
 import { createStore } from "zustand/vanilla"
 import { failure } from "@/api/client"
-import type { Cursor, Project, Session } from "@/api/types"
+import type { Cursor, Project, RecordedModel, Session } from "@/api/types"
 import { createLogin, type LockReason } from "@/features/auth/login"
 import { enqueue, sendMessage, type LiveEvent } from "@/features/chat/delivery"
 import { Outbox } from "@/features/chat/outbox"
@@ -33,6 +33,15 @@ const initial: View = {
   history: "ready",
   listError: "",
   notice: "",
+}
+
+// Keep the route and its optional effort together, even when a newer
+// snapshot omits the effort. Never copy history items onto a session.
+function withModel(
+  session: Session,
+  { model, modelProvider, reasoningEffort, modelSeq }: RecordedModel,
+) {
+  return { ...session, model, modelProvider, reasoningEffort, modelSeq }
 }
 
 // Owns the lifetime of requests for one workspace. React observes the UI
@@ -140,7 +149,15 @@ export class Workspace {
     }
     const previous = sessions.find((s) => s.id === preferred?.id)
     if (preferred && !previous) this.select(preferred, !nextCursor)
-    else this.select(previous || selected || sessions[0], false, !restoreFailed)
+    else this.select(previous || selected || this.firstSession(sessions), false, !restoreFailed)
+  }
+
+  private firstSession(sessions: Session[]) {
+    return (
+      sessions.find((s) => !s.blank && !s.readOnly && !s.requiresMigration) ??
+      sessions.find((s) => !s.blank && !s.readOnly) ??
+      sessions[0]
+    )
   }
 
   create(project: Project) {
@@ -176,12 +193,25 @@ export class Workspace {
     // assistant. Resolve it when the first row arrives, even for a reused ID.
     if (sessions.length && current?.agent !== sessions[0].agent) {
       if (current) this.outbox.lock(true)
-      return this.select(sessions[0])
+      return this.select(this.firstSession(sessions))
     }
     if (!current || current.projectId) return
     const listed = sessions.slice(0, confirmed).find((s) => s.id === current.id)
-    if (listed) this.set({ current: listed, missing: false })
-    else if (!nextCursor) {
+    if (listed) {
+      // A cached DSH row can omit the model or still describe a prior turn.
+      const keepModel =
+        current.agent === "dsh" &&
+        current.model &&
+        (current.modelSeq !== undefined
+          ? current.modelSeq > (listed.modelSeq ?? -1)
+          : !listed.model && current.updatedAt === listed.updatedAt)
+      this.set({
+        current: keepModel ? withModel(listed, current) : listed,
+        missing: false,
+      })
+      if (current.requiresMigration && !listed.requiresMigration && this.view.history !== "ready")
+        this.select(this.view.current, false, false)
+    } else if (!nextCursor) {
       this.set({ missing: true })
       const draft = this.outbox.draft(current.id)
       if (draft?.offer) this.outbox.edit(current.id, draft.text)
@@ -212,23 +242,47 @@ export class Workspace {
 
   private async refreshVisible(signal: AbortSignal, immediate: boolean) {
     const { current } = this.view
-    const refresh = () =>
-      withReadBudget(signal, 8000, (child) => this.updateList(child, undefined, true))
     const due = immediate || Date.now() - this.lastListRead >= 24000
     let listFailure: unknown
-    if (due) {
+    const refresh = async () => {
       try {
-        await refresh()
+        await withReadBudget(signal, 8000, (child) => this.updateList(child, undefined, true))
       } catch (error) {
         signal.throwIfAborted()
         listFailure = error
       }
     }
+    if (due) await refresh()
     if (current && !current.projectId && !this.view.missing && this.view.history === "ready") {
       const changed = await this.refreshHistory(current, signal, "sync")
       if (changed && !due) await refresh()
+      // A compact poll and a cached list may both lack the new turn's
+      // model. Look it up once on completion, outside message reconciliation.
+      const selected = this.view.current
+      if (
+        changed &&
+        current.agent === "dsh" &&
+        !this.view.missing &&
+        selected?.id === current.id &&
+        selected.modelSeq === current.modelSeq &&
+        !running(current, this.repo.timeline(current))
+      ) {
+        const page = await withReadBudget(signal, 3000, (child) =>
+          this.repo.api.history(current.id, child, undefined, 1),
+        ).catch(() => undefined)
+        signal.throwIfAborted()
+        if (page?.model) this.applyModel(selected, page)
+      }
     }
     if (listFailure) throw listFailure
+  }
+
+  private applyModel(session: Session, selection: RecordedModel) {
+    const current = this.view.current
+    if (!current || current.id !== session.id || current.agent !== session.agent) return
+    if ((selection.modelSeq ?? -1) < (current.modelSeq ?? -1)) return
+    if (selection.modelSeq === undefined && current.updatedAt !== session.updatedAt) return
+    this.set({ current: withModel(current, selection) })
   }
 
   private async refreshHistory(
@@ -236,13 +290,14 @@ export class Workspace {
     signal: AbortSignal,
     mode: "initial" | "older" | "reload" | "queue" | "sync",
   ) {
-    const { received, changed } = await this.repo.history(
+    const { received, changed, selection } = await this.repo.history(
       session,
       signal,
       mode,
       this.outbox.receipt(session.id),
     )
     signal.throwIfAborted()
+    if (selection) this.applyModel(session, selection)
     const notice = this.outbox.reconcile(session, received)
     if (notice !== undefined) this.set({ notice })
     return changed
@@ -326,6 +381,8 @@ export class Workspace {
     const { current, connected, missing, history } = this.view
     if (
       !current ||
+      current.readOnly ||
+      current.requiresMigration ||
       !connected ||
       missing ||
       history !== "ready" ||

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from "react"
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react"
 import { ChevronRight, Folder, Info, Moon, PanelLeft, RefreshCw, SquarePen, Sun } from "lucide-react"
 import { useWorkspace, useView } from "@/app/context"
 import { folder } from "@/features/sessions/catalog"
@@ -14,6 +14,15 @@ interface Props {
 export function Header({ open, opener, choose, details }: Props) {
   const workspace = useWorkspace()
   const { current, connected, sending, reading } = useView((s) => s)
+  const agent = current?.agent ?? workspace.repo.projects[0]?.agent
+  useEffect(() => {
+    if (!connected || !agent) return
+    const previous = document.title
+    document.title = (agent === "dsh" ? "DSH" : "Codex") + " · SessionHub"
+    return () => {
+      document.title = previous
+    }
+  }, [agent, connected])
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"))
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", dark)

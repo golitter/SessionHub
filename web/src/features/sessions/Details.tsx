@@ -7,13 +7,14 @@ export function Details({ close }: { close: () => void }) {
   const current = useView((s) => s.current)
   const connected = useView((s) => s.connected)
   if (!current) return null
-  const codex = current.agent === "codex" && !current.projectId
+  const codex = current.agent === "codex"
+  const unknown = codex ? "未知" : undefined
   const fields = [
     ["会话", current.title],
     ["助手", agentName(current)],
     ["工作目录", current.cwd],
-    ["模型", codex && (current.model || "未知")],
-    ["推理强度", codex && (current.reasoningEffort || "未知")],
+    [codex ? "模型" : "上次使用的模型", !current.projectId && (current.model || unknown)],
+    [codex ? "推理强度" : "上次推理强度", !current.projectId && (current.reasoningEffort || unknown)],
     ["模型供应商", current.modelProvider],
     ["创建目录", current.originalCwd],
     ["会话 ID", connected && !current.projectId && current.id],

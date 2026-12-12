@@ -30,21 +30,29 @@ export function Composer({ input, submit }: Props) {
   const draft = useStore(workspace.outbox.store, (state) => current && state.drafts.get(current.id))
   const pending = useStore(workspace.outbox.store, (state) => current && state.queued.get(current.id))
   const offer = !missing && draft?.offer
-  const disabled = !connected || !current || history !== "ready" || !!sending
+  const restriction = current?.readOnly
+    ? "DSH 子会话只读，请在父会话中继续"
+    : current?.requiresMigration
+      ? "请先在 DSH 中打开会话，完成格式升级"
+      : ""
+  const disabled = !connected || !current || !!restriction || history !== "ready" || !!sending
   const text = sending === "send" ? "" : draft?.text || ""
+  const blockedDraft = text && !missing && restriction
   const uncertain = !sending && !missing && draft?.uncertain
   const canSend = !disabled && !pending && !missing && !reading && !uncertain && !!text.trim()
-  const codex = current?.agent === "codex" && !current.projectId
-  const model = codex ? current.model || "模型未知" : ""
-  const value = codex && current.reasoningEffort
+  const session = current?.projectId ? undefined : current
+  const codex = session?.agent === "codex"
+  const model = session?.model || (codex ? "模型未知" : "")
+  const value = session?.reasoningEffort
   const effort = value ? value[0].toUpperCase() + value.slice(1) : "强度未知"
 
   return (
     <footer className="column">
-      {(notice || uncertain) && (
+      {(notice || uncertain || blockedDraft) && (
         <div id="notice" role="alert">
           <div className="min-w-0 max-h-[15dvh] overflow-auto">
             {notice}
+            {blockedDraft && <p>{restriction}</p>}
             {uncertain && (
               <p>
                 {uncertain.kind === "creation"
@@ -118,7 +126,7 @@ export function Composer({ input, submit }: Props) {
           aria-describedby="notice unavailable queueStatus"
           rows={1}
           autoComplete="off"
-          placeholder={current?.projectId ? "输入第一条消息…" : "输入消息，继续对话…"}
+          placeholder={restriction || (current?.projectId ? "输入第一条消息…" : "输入消息，继续对话…")}
           required
           disabled={disabled}
           value={text}
@@ -140,15 +148,15 @@ export function Composer({ input, submit }: Props) {
         <div className="toolbar flex items-center gap-[6px]">
           <Terminal />
           <strong id="agent">{current && agentName(current)}</strong>
-          {codex && (
-            <>
-              <span id="model" title={"会话模型 · " + model}>
-                {model}
-              </span>
-              <span id="effort" title={"推理强度 · " + effort}>
-                {effort}
-              </span>
-            </>
+          {model && (
+            <span id="model" title={(codex ? "会话模型" : "上次使用的模型") + " · " + model}>
+              {model}
+            </span>
+          )}
+          {(codex || value) && (
+            <span id="effort" title={(codex ? "推理强度" : "上次推理强度") + " · " + effort}>
+              {effort}
+            </span>
           )}
           <span className="send-hint">Enter 发送，Shift + Enter 换行</span>
           <Button type="submit" id="send" aria-label="发送消息" title="发送消息" disabled={!canSend}>

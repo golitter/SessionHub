@@ -40,7 +40,9 @@ export function Answer({
           {progress && <small role="status">{progress}</small>}
         </div>
         {streaming ? (
-          <div className={text ? "content" : "content thinking"}>{text || "正在回复…"}</div>
+          <div className={text ? "content" : "content thinking"}>
+            {text || (session.agent === "dsh" ? "等待 DSH 返回完整回复…" : "正在回复…")}
+          </div>
         ) : (
           <>
             <Markdown text={text} />

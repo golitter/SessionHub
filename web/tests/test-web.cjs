@@ -637,6 +637,324 @@ test("DSH toolbar never invents a Codex model", async t => {
   assert.doesNotMatch(await page.locator(".toolbar").innerText(), /Codex|模型|强度/);
 });
 
+test("DSH opens a nonempty primary chat first and keeps child histories read-only across reload", async t => {
+  const page = await open(t);
+  const rows = [
+    { ...topic("empty", "dsh"), blank: true },
+    { ...topic("child", "dsh"), readOnly: true },
+    topic("parent", "dsh"),
+  ];
+  let requests = 0;
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions: rows } }));
+  await page.route("**/api/v1/sessions/*/messages", r => { requests++; return r.abort(); });
+  await page.route("**/api/v1/sessions/*/history*", r => {
+    const sessionId = new URL(r.request().url()).pathname.split("/")[4];
+    return r.fulfill({ json: { sessionId, turns: sessionId === "empty" ? [] : [
+      { id: "dsh-1", status: "completed", items: [reply("记录 " + sessionId)] },
+    ] } });
+  });
+  await login(page);
+  await page.getByText("记录 parent", { exact: true }).waitFor();
+  assert.equal(await page.locator("nav .row").count(), 3);
+  const child = page.locator("nav .row").filter({ hasText: "测试会话 child" });
+  assert.match(await child.innerText(), /子会话/);
+  await child.click();
+  const input = page.locator("#message");
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await page.getByText("记录 child", { exact: true }).waitFor();
+    assert.ok(await input.isDisabled());
+    assert.match(await input.getAttribute("placeholder"), /只读/);
+    assert.ok(await button(page, "发送消息").isDisabled());
+  }
+  await page.locator("nav .row").filter({ hasText: "测试会话 empty" }).click();
+  await page.getByText("暂无文字消息").waitFor();
+  assert.ok(await input.isEnabled());
+  assert.equal(requests, 0);
+});
+
+test("DSH explains unavailable child history and keeps other chats usable", async t => {
+  const page = await open(t);
+  const rows = [{ ...topic("child", "dsh"), readOnly: true }, topic("parent", "dsh")];
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions: rows } }));
+  await page.route("**/parent/history*", r => r.fulfill({ json: {
+    sessionId: "parent", turns: [{ id: "dsh-1", status: "completed", items: [reply("父会话记录")] }],
+  } }));
+  await page.route("**/child/history*", r => r.fulfill({
+    status: 502, json: { code: "subagent_unavailable", error: "native diagnostic" },
+  }));
+  await login(page);
+  const parent = page.getByText("父会话记录", { exact: true });
+  await parent.waitFor();
+  await page.locator("nav .row").filter({ hasText: "测试会话 child" }).click();
+  await page.locator("#notice").waitFor();
+  assert.match(await page.locator("#notice").innerText(), /DSH.*子会话.*父会话/);
+  assert.doesNotMatch(await page.getByRole("log").innerText(), /刷新|暂无文字消息/);
+  assert.ok(await page.locator("#message").isDisabled());
+  await page.locator("nav .row").filter({ hasText: "测试会话 parent" }).click();
+  await parent.waitFor();
+  assert.ok(await page.locator("#notice").isHidden());
+  assert.ok(await page.locator("#message").isEnabled());
+});
+
+test("DSH keeps an old format session visible until native migration is complete", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  const input = page.locator("#message");
+  await input.fill("保留当前输入");
+  const entry = { ...topic("A", "dsh"), requiresMigration: true };
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions: [entry] } }));
+  await button(page, "刷新会话列表").click();
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  assert.ok(await input.isDisabled());
+  assert.match(await input.getAttribute("placeholder"), /DSH.*升级/);
+  assert.match(await page.locator("footer").innerText(), /DSH.*升级/);
+  assert.ok(await page.getByText("问题 A", { exact: true }).isVisible());
+  delete entry.requiresMigration;
+  await button(page, "刷新会话列表").click();
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  assert.ok(await input.isEnabled());
+  assert.equal(await input.inputValue(), "保留当前输入");
+  assert.doesNotMatch(await page.locator("footer").innerText(), /DSH.*升级/);
+});
+
+test("DSH retries an unreadable old history once after native migration", async t => {
+  const page = await open(t);
+  let old = true, reads = 0;
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: {
+    sessions: [{ ...topic("A", "dsh"), requiresMigration: old }],
+  } }));
+  await page.route("**/A/history*", r => {
+    reads++;
+    if (old) return r.fulfill({ status: 502, json: { error: "旧记录不可用" } });
+    return r.fulfill({ json: { sessionId: "A", turns: [{ id: "1", items: [reply("已升级")] }] } });
+  });
+  await login(page);
+  await page.getByText("旧记录不可用").waitFor();
+  old = false;
+  await button(page, "刷新会话列表").click();
+  await page.getByText("已升级").waitFor();
+  assert.ok(await page.locator("#message").isEnabled());
+  assert.ok(await page.locator("#notice").isHidden());
+  assert.equal(reads, 2);
+});
+
+test("DSH uses selected history metadata when the session list contains only cached hints", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  await page.route("**/A/history*", r => r.fulfill({ json: {
+    sessionId: "A", model: "history-model", reasoningEffort: "low", modelProvider: "native-provider",
+    turns: [{ id: "dsh-1", status: "completed", items: [reply("按需读取")] }],
+  } }));
+  await button(page, "刷新对话").click();
+  await page.getByText("按需读取", { exact: true }).waitFor();
+  await button(page, "刷新会话列表").click();
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  assert.match(await page.locator(".toolbar").innerText(), /history-model[^]*Low/);
+  await button(page, "会话详情").click();
+  assert.match(await page.getByRole("dialog").innerText(), /native-provider/);
+  await button(page, "关闭").click();
+  await button(page, "加载更多会话").click();
+  await page.locator("nav .row").filter({ hasText: "测试会话 B" }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  assert.doesNotMatch(await page.locator(".toolbar").innerText(), /history-model|Low/);
+});
+
+test("DSH keeps authoritative model details across pagination and stale list references", async t => {
+  const page = await open(t);
+  const cached = { ...topic("A", "dsh"), model: "older", reasoningEffort: "low" };
+  await page.route("**/api/v1/sessions*", r => r.fulfill({ json: new URL(r.request().url()).search
+    ? { sessions: [topic("B", "dsh")] } : { sessions: [cached], nextCursor: "two" } }));
+  await page.route("**/A/history*", r => r.fulfill({ json: {
+    sessionId: "A", model: "actual", reasoningEffort: "high", modelProvider: "native-provider",
+    modelSeq: 42, turns: [{ id: "1", items: [reply("已加载")] }],
+  } }));
+  await login(page);
+  await page.getByText("已加载").waitFor();
+  await button(page, "加载更多会话").click();
+  await page.getByText("测试会话 B", { exact: true }).waitFor();
+  assert.match(await page.locator(".toolbar").innerText(), /actual[^]*High/);
+  await button(page, "刷新会话列表").click();
+  await page.getByText("测试会话 B", { exact: true }).waitFor({ state: "hidden" });
+  assert.match(await page.locator(".toolbar").innerText(), /actual[^]*High/);
+  await button(page, "会话详情").click();
+  assert.match(await page.getByRole("dialog").innerText(), /native-provider/);
+});
+
+test("DSH refreshes the new session model even when the sidebar is unavailable", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  const project = { id: "p", name: "新项目", cwd: "/tmp/新项目", agent: "dsh" };
+  const turns = [];
+  await page.route("**/api/v1/projects", r => r.fulfill({ json: { projects: [project] } }));
+  await page.route("**/api/v1/sessions", r => turns.length
+    ? r.fulfill({ status: 502, json: { error: "暂时无法读取列表" } })
+    : r.fulfill({ json: { sessions: [] } }));
+  await page.route("**/N/history*", r => {
+    const compact = new URL(r.request().url()).searchParams.get("view") === "messages";
+    const info = compact ? {} : { model: "from-history", modelSeq: 9 };
+    return r.fulfill({ json: { sessionId: "N", turns, ...info } });
+  });
+  await page.route("**/projects/p/sessions", r => {
+    turns.push({ id: "dsh-1", status: "completed", items: [
+      { ...user("新建"), requestId: "first" }, reply("新会话完成"),
+    ] });
+    return stream(r, [
+      { type: "session.created", sessionId: "N", cwd: project.cwd, requestId: "first" },
+      { type: "turn.accepted", sessionId: "N", requestId: "first" },
+      { method: "item/completed", params: { threadId: "N", item: reply("新会话完成") } },
+      { method: "turn/completed", params: { threadId: "N", turn: { id: "dsh-1", status: "completed" } } },
+    ]);
+  });
+  await login(page);
+  await button(page, "在 新项目 新建会话").click();
+  const input = page.locator("#message");
+  await input.fill("新建");
+  await input.press("Enter");
+  await page.getByText("已完成", { exact: true }).waitFor();
+  await input.fill("下一条");
+  await page.clock.fastForward(9000);
+  await page.getByText("from-history", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "下一条");
+  assert.equal(await page.getByText("新会话完成", { exact: true }).count(), 1);
+});
+
+for (const slow of ["history", "list"]) {
+  test("DSH ignores older model metadata from delayed " + slow, async t => {
+    const page = await open(t);
+    await connect(page, "dsh");
+    const older = { modelSeq: 41, model: "stale", reasoningEffort: "low" };
+    const newer = { modelSeq: 42, model: "current", reasoningEffort: "high" };
+    const gate = Promise.withResolvers();
+    await page.route("**/api/v1/sessions", async r => {
+      if (slow === "list") await gate.promise;
+      return r.fulfill({ json: { sessions: [{
+        ...topic("A", "dsh"), ...(slow === "list" ? older : newer),
+      }] } });
+    });
+    await page.route("**/A/history*", async r => {
+      if (slow === "history") await gate.promise;
+      return r.fulfill({ json: {
+        sessionId: "A", ...(slow === "history" ? older : newer),
+        turns: [{ id: "1", items: [reply("刷新完成")] }],
+      } });
+    });
+    const list = button(page, "刷新会话列表"), history = button(page, "刷新对话");
+    const started = page.waitForRequest(slow === "history" ? "**/A/history*" : "**/api/v1/sessions");
+    await (slow === "history" ? history : list).click();
+    await started;
+    await (slow === "history" ? list : history).click();
+    await page.locator(".toolbar").getByText("current", { exact: true }).waitFor();
+    gate.resolve();
+    await page.waitForFunction(() => !document.querySelector("#reload").disabled && !document.querySelector("#reloadList").disabled);
+    assert.match(await page.locator(".toolbar").innerText(), /current[^]*High/);
+    assert.ok(await page.getByText("刷新完成").isVisible());
+  });
+}
+
+test("DSH updates its model on new desktop messages even with a cached list", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  let round = 1, lookups = 0;
+  const turns = [{ id: "dsh-1", status: "completed", items: [reply("第一次回复")] }];
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: {
+    sessions: [{ ...topic("A", "dsh"), updatedAt: round }],
+  } }));
+  await page.route("**/A/history*", r => {
+    const compact = new URL(r.request().url()).searchParams.get("view") === "messages";
+    if (!compact) lookups++;
+    const info = round === 1 ? { model: "first", reasoningEffort: "low" } : { model: "second" };
+    return r.fulfill({ json: { sessionId: "A", turns, ...(!compact && { ...info, modelSeq: round }) } });
+  });
+  await login(page);
+  await page.getByText("第一次回复").waitFor();
+  round++;
+  turns.unshift({ id: "dsh-2", status: "completed", items: [reply("来自桌面")] });
+  await page.clock.fastForward(9000);
+  await page.getByText("来自桌面").waitFor();
+  await page.getByText("second", { exact: true }).waitFor();
+  assert.ok(await page.locator("#effort").isHidden());
+  const next = page.waitForResponse("**/A/history*");
+  await page.clock.fastForward(9000);
+  await next;
+  assert.equal(lookups, 2);
+});
+
+for (const [agent, name] of [["dsh", "DSH"], ["codex", "Codex"]]) {
+  test(name + " tab identifies the assistant only while connected", async t => {
+    const page = await open(t);
+    assert.equal(await page.title(), "SessionHub");
+    await connect(page, agent);
+    assert.equal(await page.title(), name + " · SessionHub");
+    await page.evaluate(() => { location.hash = "/examples"; });
+    await button(page, "返回登录").waitFor();
+    assert.equal(await page.title(), "SessionHub");
+    await button(page, "返回登录").click();
+    await page.getByText("问题 A", { exact: true }).waitFor();
+    assert.equal(await page.title(), name + " · SessionHub");
+    await button(page, "断开连接").click();
+    await button(page, "连接本机").waitFor();
+    assert.equal(await page.title(), "SessionHub");
+  });
+}
+
+test("DSH shows the recorded model and optional effort without offering switches", async t => {
+  const page = await open(t, 375);
+  await connect(page, "dsh");
+  const current = { ...topic("A", "dsh"), model: "dsh-model-test", reasoningEffort: "high" };
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: { sessions: [current] } }));
+  const refresh = async () => {
+    await button(page, "打开会话列表").click();
+    await button(page, "刷新会话列表").click();
+    await page.keyboard.press("Escape");
+  };
+  await refresh();
+  await page.locator("#model").waitFor();
+  assert.equal(await page.locator("#model").innerText(), current.model);
+  assert.equal(await page.locator("#effort").innerText(), "High");
+  assert.equal(await page.locator(".toolbar button:not(#send), .toolbar select").count(), 0);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 375);
+  await button(page, "会话详情").click();
+  const details = page.getByRole("dialog");
+  assert.match(await details.innerText(), /上次使用的模型[^]*dsh-model-test[^]*上次推理强度[^]*high/);
+  await button(page, "关闭").click();
+  delete current.reasoningEffort;
+  await refresh();
+  await page.locator("#effort").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#model").innerText(), current.model);
+});
+
+test("DSH explains the wait for the complete response after acceptance", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = (url, init) => {
+      if (!url.endsWith("/A/messages")) return fetch(url, init);
+      const { requestId } = JSON.parse(init.body);
+      return new Response(new ReadableStream({
+        start(controller) {
+          const emit = event => controller.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
+          emit({ type: "turn.accepted", requestId, sessionId: "A" });
+          window.finishDSH = () => {
+            emit({ method: "item/completed", params: { threadId: "A", item: { type: "agentMessage", text: "完整回答" } } });
+            emit({ method: "turn/completed", params: { threadId: "A", turn: { id: "dsh-2", status: "completed" } } });
+            controller.close();
+          };
+        },
+      }));
+    };
+  });
+  await page.locator("#message").fill("等回复");
+  await button(page, "发送消息").click();
+  await page.getByText("已接受", { exact: true }).waitFor();
+  assert.match(await page.getByRole("log").innerText(), /等待 DSH 返回完整回复/);
+  await page.evaluate(() => window.finishDSH());
+  await page.getByText("完整回答", { exact: true }).waitFor();
+  assert.doesNotMatch(await page.getByRole("log").innerText(), /等待 DSH/);
+  assert.equal(await page.getByText("完整回答", { exact: true }).count(), 1);
+});
+
 test("live sync merges desktop turns, preserves older pages, updates model and respects scroll", async t => {
   const page = await open(t);
   await page.clock.install();

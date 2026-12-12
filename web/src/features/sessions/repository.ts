@@ -1,5 +1,5 @@
 import { ApiError, ProxyClient } from "@/api/client"
-import type { Cursor, Project, SendInput, Session, SessionPage, Turn } from "@/api/types"
+import type { Cursor, Project, RecordedModel, SendInput, Session, SessionPage, Turn } from "@/api/types"
 import { withReadBudget } from "@/lib/deadlines"
 import { emptyListing, mergeListing, restoreSession, type Listing } from "./catalog"
 import {
@@ -74,8 +74,11 @@ export class Repository {
     const sync = mode === "sync"
     let received: Turn[] = []
     let changed = false
+    let selection: RecordedModel | undefined
     await this.api.read(this.api.historyKey(session), signal, async () => {
-      const page = await this.api.history(session.id, signal, cursor, sync || mode === "queue", sync)
+      const limit = sync || mode === "queue" ? 3 : undefined
+      const page = await this.api.history(session.id, signal, cursor, limit, sync)
+      if (session.agent === "dsh" && !cursor && page.model) selection = page
       // A cached chat may still be waiting for native writeback when we
       // switch back to it. Reconcile it just like a manual refresh.
       const awaitingWriteback =
@@ -85,7 +88,7 @@ export class Repository {
           session,
           previous,
           page,
-          (next) => this.api.history(session.id, signal, next, false, true),
+          (next) => this.api.history(session.id, signal, next, undefined, true),
           pending,
         )
         received = result.received
@@ -98,7 +101,7 @@ export class Repository {
         cursor ? previous : undefined,
       )
     })
-    return { received, changed }
+    return { received, changed, selection }
   }
 
   updateSession(session: Session, created = false) {

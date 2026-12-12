@@ -96,6 +96,8 @@ export class ProxyClient {
         : "会话被占用。请等当前回复结束，或关闭占用它的应用后重试"
     if (status === 404 && path.startsWith("/projects/"))
       reason = "项目已不在配置列表中，请刷新页面核对。"
+    if (status === 502 && result?.code === "subagent_unavailable")
+      reason = "DSH 无法核实这条子会话的信息，请在原生 DSH 中查看父会话。"
     const error = new ApiError(reason)
     error.status = status
     if (status === 409 && result?.code === "active_writer") error.offer = result.requestId
@@ -114,10 +116,10 @@ export class ProxyClient {
     return response.json()
   }
 
-  async history(id: string, signal: AbortSignal, cursor?: Cursor, recent = false, compact = false) {
+  async history(id: string, signal: AbortSignal, cursor?: Cursor, limit?: number, compact = false) {
     const params = query({
       cursor,
-      limit: recent ? 3 : undefined,
+      limit,
       view: compact ? "messages" : undefined,
     })
     const response = await this.request(sessionPath(id) + "/history" + params, signal)

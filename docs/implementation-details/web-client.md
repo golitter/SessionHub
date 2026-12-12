@@ -18,6 +18,10 @@ Vite 的构建目录是 `web/static/dist/`，生成文件不进 Git。`SESSIONHU
 3. [数据读取](../../web/src/features/sessions/repository.ts)同时取得项目和首页会话。[最近访问记录](../../web/src/features/sessions/catalog.ts)只存按助手区分的原生 ID，恢复时在代理返回的列表里定位。项目清单只限定新建范围，历史会话按原助手的列表展示。
 4. [工作区](../../web/src/stores/workspace.ts)用 Zustand 管理选中项、请求状态和中断操作。[请求客户端](../../web/src/api/client.ts)用 TanStack Query 在内存中缓存项目、会话列表与各会话的历史。[草稿、重试标识和排队回执](../../web/src/features/chat/outbox.ts)只在当前页面有效。如果重新登录时项目和会话列表都为空，等会话出现后再核对助手。助手发生变化时清空旧输入和回执，按新助手读取历史。
 
+没有可恢复的会话时，网页优先选择首页中有内容、无需升级的普通会话。DSH 的[会话列表](../../local-proxy/internal/dsh/list.go)标记空白、只读子会话和待升级会话。[输入框](../../web/src/features/chat/Composer.tsx)和工作区都拦截向后两类会话发送消息。列表确认升级完成后，如果当前历史先前未能加载，工作区会重新读取一次。
+
+DSH 的[历史首页](../../local-proxy/internal/dsh/history.go)能补充上次使用的模型。[工作区](../../web/src/stores/workspace.ts)按同一会话的 `modelSeq` 比较列表和历史中的模型记录。旧响应或缓存摘要不会覆盖已经确认的更新记录。供应商、模型和推理强度一起更新，避免沿用上个模型的强度。前台同步发现历史变化、最新一轮已结束且列表没有给出更新序号时，额外读取一次 `history?limit=1`，最多等待 3 秒。这次读取只用于补全模型，不替换正文和分页游标。
+
 ## 发送与同步
 
 - [发送流程](../../web/src/features/chat/delivery.ts)由用户提交触发。新建会话先提交预设项目 ID 和首条消息，收到 `session.created` 后切换到原生会话 ID。[流式读取](../../web/src/api/stream.ts)按行解析 NDJSON，核对事件中的会话 ID、轮次 ID 和 DSH 请求 ID。标识冲突时停止读取，保留输入供用户核对。`turn.accepted` 返回的工作目录会立即反映在页面上。模型与推理强度只读展示。

@@ -13,12 +13,19 @@ export interface Model {
   reasoningEffort?: string
 }
 
-export interface Session extends Model {
+export interface RecordedModel extends Model {
+  modelProvider?: string
+  modelSeq?: number
+}
+
+export interface Session extends RecordedModel {
   id: string
   agent: Agent
+  readOnly?: boolean
+  requiresMigration?: boolean
+  blank?: boolean
   cwd: string
   title: string
-  modelProvider?: string
   originalCwd?: string
   updatedAt?: number
   // Present only for an unsent project selection.
@@ -47,7 +54,7 @@ export interface Turn {
   items?: MessageItem[]
 }
 
-export interface HistoryPage {
+export interface HistoryPage extends RecordedModel {
   sessionId: string
   turns: Turn[]
   nextCursor?: Cursor
