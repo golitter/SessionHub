@@ -812,6 +812,34 @@ test("Markdown renders local MathML but preserves currency, code, unsupported in
   assert.equal(await page.evaluate(() => window.copied), answer);
 });
 
+test("live sync keeps a local answer during writeback and fills intervening desktop turns", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", route => stream(route, [
+    { type: "turn.accepted", sessionId: "A", turnId: "t3" },
+    { method: "item/completed", params: { threadId: "A", turnId: "t3", item: reply("网页回复") } },
+    { method: "turn/completed", params: { threadId: "A", turn: { id: "t3", status: "completed" } } },
+  ]));
+  const turns = [
+    { id: "t2", status: "completed", items: [user("桌面提问"), reply("桌面回复")] },
+    { id: "t1", status: "completed", items: [user("问题 A"), reply("回复 A <b>原文</b>")] },
+  ];
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns } }));
+  await page.locator("#message").fill("网页提问");
+  await button(page, "发送消息").click();
+  await page.getByText("网页回复", { exact: true }).waitFor();
+  const first = page.waitForResponse("**/A/history*");
+  await page.clock.fastForward(9000);
+  await first;
+  assert.ok(await page.getByText("网页回复", { exact: true }).isVisible());
+  turns.unshift({ id: "t3", status: "completed", items: [user("网页提问"), reply("网页回复")] });
+  await page.clock.fastForward(9000);
+  await page.getByText("桌面回复", { exact: true }).waitFor();
+  assert.deepEqual(await page.locator("#log .message .content").allTextContents(), [
+    "问题 A", "回复 A <b>原文</b>", "桌面提问", "桌面回复", "网页提问", "网页回复",
+  ]);
+});
+
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
   await button(page, "浏览示例").click();

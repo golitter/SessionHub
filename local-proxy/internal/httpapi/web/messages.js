@@ -140,7 +140,7 @@ export function historyRows(session, turns) {
 // Codex item replaces its deltas. DSH emits only completed items.
 export async function readReply(response, session, update, onCreated, onAccepted) {
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "", partial = "", final = "", terminal;
+  let buffer = "", partial = "", final = "", terminal, acceptedId;
   for (;;) {
     let chunk;
     try {
@@ -168,7 +168,10 @@ export async function readReply(response, session, update, onCreated, onAccepted
       if ((event.sessionId && event.sessionId !== session.id) || (params.threadId && params.threadId !== session.id)) {
         throw new Error("收到其他会话的回复，已停止读取");
       }
-      if (event.type === "turn.accepted") onAccepted(event);
+      if (event.type === "turn.accepted") {
+        acceptedId = event.turnId;
+        onAccepted(event);
+      }
       // Drain the body after the terminal event so the request can finish.
       if (event.type === "turn.error" || event.method === "turn/completed") terminal = event;
       if (event.method === "item/agentMessage/delta") {
@@ -194,5 +197,5 @@ export async function readReply(response, session, update, onCreated, onAccepted
   }
   const turn = terminal.params?.turn;
   if (turn?.status !== "completed") throw new Error(turn?.error?.message || "本轮未完成，请刷新对话确认");
-  return { text: (final + partial).trimEnd(), turnId: turn.id || terminal.turnId };
+  return { text: (final + partial).trimEnd(), turnId: turn.id || terminal.turnId || acceptedId };
 }
