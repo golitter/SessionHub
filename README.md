@@ -74,7 +74,7 @@ go run ./local-proxy/cmd/sessionhub serve -project . \
   -codex-socket "$HOME/.codex/app-server-control/app-server-control.sock"
 ```
 
-- 仅连接本人信任的本机 Unix 套接字，路径必须为绝对路径。代理与服务须使用相同的 `CODEX_HOME`（默认 `~/.codex`）。`-codex-socket` 仅适用于 `serve` 的 Codex 模式，不能同时用 `-codex`。连接失败不会改用独立进程或重发。
+- 仅连接本人信任的本机 Unix 套接字，路径必须为绝对路径。代理与服务须使用相同的 `CODEX_HOME`（默认 `~/.codex`）。`-codex-socket` 仅适用于 `serve` 的 Codex 模式，不能同时用 `-codex`。代理在开始监听和发出启动通知前先检查连接及数据目录，之后每次操作会重新解析套接字路径。连接失败不会改用独立进程或重发。
 - 共享模式下，列表、历史、新建、续聊和排队都使用指定服务。已连接的客户端可收到新会话通知。首条消息落盘后才能从历史中核对标题和内容。桌面应用是否立即更新仍取决于客户端，切换模式不会补发旧通知。
 - 网页在发送前检查会话是否忙。状态检查和提交属于两次操作，请避免两端同时按发送。停止 SessionHub 不会停止共享服务。
 

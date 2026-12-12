@@ -14,36 +14,50 @@ import (
 	"sessionhub/local-proxy/internal/session"
 )
 
-// ValidateSocket accepts only an operator-supplied local Unix socket. Never
-// discover a daemon or fall back to starting one when the socket is missing.
-func ValidateSocket(path string) error {
-	if runtime.GOOS == "windows" {
-		return errors.New("-codex-socket requires a Unix host")
-	}
-	if !filepath.IsAbs(path) {
-		return errors.New("-codex-socket requires an absolute Unix socket path")
-	}
-	// Codex may publish its configured listener as a link to a shorter
-	// per-process address. Validate the actual destination before every dial.
-	info, err := os.Stat(path)
+// CheckSocket verifies the listener and profile before advertising a web
+// address or sending a startup notification. No threads are opened.
+func CheckSocket(ctx context.Context, path string) error {
+	c, err := openSocket(ctx, path, nil)
 	if err != nil {
 		return fmt.Errorf("-codex-socket: %w", err)
 	}
-	if info.Mode()&os.ModeSocket == 0 {
-		return errors.New("-codex-socket must name a Unix socket")
-	}
+	c.close()
 	return nil
 }
 
+func socketTarget(path string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return "", errors.New("shared Codex requires a Unix host")
+	}
+	if !filepath.IsAbs(path) {
+		return "", errors.New("provide an absolute Unix socket path")
+	}
+	// Codex can publish a long alias for a shorter per-process address.
+	// Dial the short target, resolving it again after each daemon restart.
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return "", errors.New("expected a Unix socket")
+	}
+	return target, nil
+}
+
 func openSocket(ctx context.Context, path string, capabilities map[string]bool) (*client, error) {
-	if err := ValidateSocket(path); err != nil {
+	target, err := socketTarget(path)
+	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	// Only the WebSocket HTTP handshake uses "localhost". There is no
 	// TCP fallback or environment proxy, even if the upgrade fails.
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", target)
 	if err != nil {
 		return nil, fmt.Errorf("connect to shared Codex App Server: %w", err)
 	}

@@ -205,7 +205,10 @@ env_key = "SESSIONHUB_LOCAL_FIXTURE"
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Wait() })
-	for deadline := time.Now().Add(10 * time.Second); ValidateSocket(path) != nil; {
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if _, err := socketTarget(path); err == nil {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("Codex did not open its test socket")
 		}

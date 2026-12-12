@@ -129,7 +129,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			if *agent != "codex" || *codexPath != "" {
 				return errors.New("-codex-socket requires -agent codex and cannot be combined with -codex")
 			}
-			if err := codex.ValidateSocket(codexSocket); err != nil {
+			if err := codex.CheckSocket(ctx, codexSocket); err != nil {
 				return err
 			}
 		}

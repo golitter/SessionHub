@@ -26,7 +26,7 @@ func TestValidateSocketRejectsNonSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"", "relative.sock", dir, file, filepath.Join(dir, "missing")} {
-		if err := ValidateSocket(path); err == nil {
+		if _, err := socketTarget(path); err == nil {
 			t.Fatalf("accepted non-socket %q", path)
 		}
 	}
@@ -52,7 +52,7 @@ func socketAdapter(t *testing.T, home string, handle func(*websocket.Conn, messa
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateSocket(path); err != nil {
+	if _, err := socketTarget(path); err != nil {
 		listener.Close()
 		t.Fatal(err)
 	}
@@ -107,6 +107,23 @@ func TestSharedSocketNoFallbackOrCrossHome(t *testing.T) {
 	}
 }
 
+func TestSharedSocketDialsShortTargetOfLongAlias(t *testing.T) {
+	a := socketAdapter(t, "", func(conn *websocket.Conn, req message) error {
+		if req.Method != "thread/list" {
+			return fmt.Errorf("unexpected %s", req.Method)
+		}
+		return conn.WriteJSON(message{ID: req.ID, Result: json.RawMessage(`{"data":[]}`)})
+	})
+	alias := filepath.Join(t.TempDir(), strings.Repeat("a", 118))
+	if err := os.Symlink(a.SocketPath, alias); err != nil {
+		t.Fatal(err)
+	}
+	a.SocketPath = alias
+	if _, err := a.ListSessions(context.Background(), "", session.PageOptions{}); err != nil {
+		t.Fatalf("socket alias: %v", err)
+	}
+}
+
 func TestSharedSocketCancelDoesNotRetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -122,7 +139,7 @@ func TestSharedSocketCancelDoesNotRetry(t *testing.T) {
 	if _, err := a.ListSessions(ctx, "", session.PageOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
-	if err := ValidateSocket(a.SocketPath); err != nil {
+	if _, err := socketTarget(a.SocketPath); err != nil {
 		t.Fatal(err)
 	}
 }
