@@ -603,6 +603,147 @@ test("DSH toolbar never invents a Codex model", async t => {
   assert.doesNotMatch(await page.locator(".toolbar").innerText(), /Codex|模型|强度/);
 });
 
+test("live sync merges desktop turns, preserves older pages, updates model and respects scroll", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  await button(page, "加载更早的消息").click();
+  await page.getByText("最早的问题").waitFor();
+  await button(page, "加载更多会话").click();
+  await page.getByRole("navigation").getByText("测试会话 B").waitFor();
+  const input = page.locator("#message");
+  await input.fill("还没写完");
+  let active = true;
+  const old = { id: "t1", status: "completed", items: [user("问题 A"), reply("回复 A <b>原文</b>")] };
+  const fresh = { ...topic("A", "codex"), model: "desktop-model", reasoningEffort: "high" };
+  await page.route("**/api/v1/sessions*", route => route.fulfill({ json: {
+    sessions: [topic("C", "codex"), fresh], nextCursor: "later",
+  } }));
+  await page.route("**/A/history*", route => route.fulfill({ json: {
+    sessionId: "A", nextCursor: "older+", turns: [
+      { id: "desktop", status: active ? "inProgress" : "completed",
+        items: [user("桌面追问"), reply("很长的正文\n".repeat(90) + (active ? "第一段" : "桌面完成"))] },
+      old,
+    ],
+  } }));
+  await page.clock.fastForward(9000);
+  await page.getByText("桌面追问").waitFor();
+  await page.getByText("本轮尚未结束").waitFor();
+  await page.locator(".toolbar").getByText("desktop-model").waitFor();
+  assert.ok(await page.getByRole("navigation").getByText("测试会话 B").isVisible());
+  assert.ok(await page.getByRole("navigation").getByText("测试会话 C").isVisible());
+  assert.ok(await page.evaluate(() => {
+    const box = document.querySelector("#scroll");
+    return box.scrollTop > 0 && box.scrollHeight - box.scrollTop - box.clientHeight < 2;
+  }));
+  await page.locator("#scroll").evaluate(e => { e.scrollTop = 12; });
+  active = false;
+  await page.clock.fastForward(3600);
+  await page.getByText(/桌面完成/).waitFor();
+  assert.equal(await page.locator("#scroll").evaluate(e => e.scrollTop), 12);
+  assert.equal(await page.getByText("桌面追问").count(), 1);
+  assert.equal(await page.getByText("本轮尚未结束").count(), 0);
+  assert.ok(await page.getByText("最早的问题").isVisible());
+  assert.ok(await button(page, "加载更早的消息").isHidden());
+  assert.equal(await input.inputValue(), "还没写完");
+  assert.ok(await input.evaluate(e => document.activeElement === e));
+  assert.ok(await button(page, "发送消息").isEnabled());
+});
+
+test("a slow automatic read never blocks composing and cannot overwrite another chat", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  await button(page, "加载更多会话").click();
+  await page.getByRole("navigation").getByText("测试会话 B").waitFor();
+  let stalled;
+  await page.route("**/A/history*", route => { stalled = route; });
+  const poll = page.waitForRequest("**/A/history*");
+  await page.clock.fastForward(9000);
+  await poll;
+  await page.locator("#message").fill("下一条");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  await stalled.fulfill({ json: {
+    sessionId: "A", turns: [{ id: "late", items: [reply("上个会话的旧响应")] }],
+  } }).catch(() => {});
+  assert.equal(await page.getByText("上个会话的旧响应").count(), 0);
+  assert.match(await page.locator("#title").innerText(), /测试会话 B/);
+  assert.equal(await page.locator("#message").inputValue(), "");
+});
+
+test("foreground sync pauses while hidden and expires login on a rejected poll", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "dsh");
+  const visible = hidden => page.evaluate(value => {
+    Object.defineProperty(document, "hidden", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  let reads = 0;
+  await page.route("**/A/history*", route => { reads++; return route.fulfill({ status: 401, json: {} }); });
+  await visible(true);
+  await page.clock.fastForward(80000);
+  assert.equal(reads, 0);
+  await visible(false);
+  await page.getByRole("alert").filter({ hasText: "登录已失效" }).waitFor();
+  await page.clock.fastForward(80000);
+  assert.equal(reads, 1);
+});
+
+test("automatic list sync discovers the first desktop chat in an empty workspace", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  let chats = [];
+  await page.route("**/api/v1/sessions*", route => route.fulfill({ json: { sessions: chats } }));
+  await page.route("**/A/history*", route => route.fulfill({ json: {
+    sessionId: "A", turns: [{ id: "external", status: "completed", items: [user("来自桌面")] }],
+  } }));
+  await login(page);
+  await button(page, "选择项目").waitFor();
+  chats = [topic("A", "codex")];
+  await page.clock.fastForward(26000);
+  await page.getByText("来自桌面", { exact: true }).waitFor();
+  assert.equal(await page.getByText("来自桌面", { exact: true }).count(), 1);
+});
+
+test("sync restores pagination when an initially empty chat acquires several desktop turns", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: { sessions: [topic("A", "codex")] } }));
+  let newTurns = [];
+  await page.route("**/A/history*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const older = params.has("cursor");
+    return route.fulfill({ json: {
+      sessionId: "A", nextCursor: newTurns.length && !older ? "t0" : null,
+      turns: older ? [{ id: "t0", items: [user("最初")] }] : newTurns,
+    } });
+  });
+  await login(page);
+  await page.getByText("暂无文字消息").waitFor();
+  newTurns = [3, 2, 1].map(i => ({ id: "t" + i, status: "completed", items: [user("新增 " + i)] }));
+  await page.clock.fastForward(9000);
+  await page.getByText("新增 3").waitFor();
+  await button(page, "加载更早的消息").click();
+  await page.getByText("最初", { exact: true }).waitFor();
+  assert.match(await page.locator("#log").innerText(), /最初[^]*新增 1[^]*新增 2[^]*新增 3/);
+});
+
+test("a missing thread can be removed from the list even when its history stops working", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "dsh");
+  await page.locator("#message").fill("不要发错");
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: { sessions: [], nextCursor: null } }));
+  await page.route("**/A/history*", route => route.fulfill({ status: 404, json: { error: "not found" } }));
+  await page.clock.fastForward(26000);
+  await page.getByText(/已不在会话列表/).waitFor();
+  assert.ok(await button(page, "发送消息").isDisabled());
+  assert.equal(await page.locator("#message").inputValue(), "不要发错");
+});
+
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
   await button(page, "浏览示例").click();

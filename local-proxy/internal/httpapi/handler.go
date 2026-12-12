@@ -88,7 +88,15 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the session ID is required")
 		return
 	}
+	view := r.URL.Query().Get("view")
+	if view != "" && view != "messages" {
+		writeError(w, http.StatusBadRequest, "unsupported history view")
+		return
+	}
 	result, err := a.adapter.ReadSessionHistory(r.Context(), sessionID, page)
+	if err == nil && view == "messages" {
+		result, err = messageView(result)
+	}
 	writeResult(w, result, err)
 }
 

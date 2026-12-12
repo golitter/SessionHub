@@ -1,3 +1,4 @@
+import { foregroundSync, transcript } from "./sync.js";
 import { setupLogin, webHeaders } from "./login.js";
 import { examples } from "./examples.js";
 import { rememberSession, restoreSession } from "./position.js";
@@ -10,6 +11,13 @@ const folded = new Set(), drafts = new Map(), queued = new Map();
 let connected = false, configured = [], sessions = [], current, nextList, nextHistory;
 let listing, reading, sending, queueTimer;
 let missingSession = false;
+const timeline = transcript(log, scroll);
+const sync = foregroundSync({
+  enabled: () => connected && !reading && !listing && !sending && !queued.has(current?.id),
+  interval: () => !current || current.projectId ? 24000 : timeline.running ? 3000 : 8000,
+  refresh: refreshVisible,
+  status: text => { if ($("status").textContent !== text) $("status").textContent = text; },
+});
 
 function alertIn(node, text = "") {
   node.textContent = text;
@@ -229,6 +237,7 @@ async function enter(signal) {
   const page = current ? first : await restoreSession(first, cursor =>
     request("/sessions?" + new URLSearchParams({ cursor, limit: 100 }), signal));
   signal.throwIfAborted();
+  lastListRead = Date.now();
   configured = catalog.projects;
   sessions = page.sessions;
   nextList = page.nextCursor;
@@ -252,37 +261,84 @@ async function enter(signal) {
   }
 }
 
+// A partial first page cannot prove that a previously loaded chat vanished.
+// Keep older pages until an explicit refresh, and preserve their cursor when
+// the new first page overlaps them.
+function applyList(page, cursor, passive = false) {
+  const items = new Map((cursor ? sessions : []).map(s => [s.id, s]));
+  for (const s of page.sessions) items.set(s.id, s);
+  const listed = items.get(current?.id);
+  let next = page.nextCursor;
+  if (passive && next) {
+    const overlap = sessions.some(s => items.has(s.id));
+    if (overlap && sessions.length > items.size && nextList) next = nextList;
+    for (const s of sessions) {
+      if (!items.has(s.id)) items.set(s.id, s);
+    }
+  }
+  const entries = [...items.values()];
+  const rerender = !passive || JSON.stringify(entries) !== JSON.stringify(sessions) || next !== nextList;
+  sessions = entries;
+  nextList = next;
+  if (!current && sessions.length) {
+    select(sessions[0]);
+    return;
+  }
+  if (listed) {
+    current = listed;
+    missingSession = false;
+    if (rerender) renderHeader();
+  } else if (current && !current.projectId && !nextList) {
+    missingSession = true;
+    const draft = drafts.get(current.id);
+    if (draft) delete draft.offer;
+  }
+  if (rerender) renderProjects();
+  updateSend();
+}
+
+let lastListRead = 0;
+async function refreshVisible(signal, immediate) {
+  const selected = current;
+  const read = async path => {
+    const page = await request(path, signal);
+    signal.throwIfAborted();
+    return page;
+  };
+  const refreshList = async () => {
+    const page = await read("/sessions");
+    lastListRead = Date.now();
+    applyList(page, null, true);
+    signal.throwIfAborted();
+  };
+  const listDue = immediate || Date.now() - lastListRead >= 24000;
+  // Refresh the listing independently of history. A removed thread can
+  // return a permanent history error, but must still be marked unavailable.
+  if (listDue) await refreshList();
+  if (selected && !selected.projectId && !missingSession && !message.disabled) {
+    const path = "/sessions/" + encodeURIComponent(selected.id) + "/history";
+    const changed = await timeline.refresh(selected, async query => {
+      const page = await read(path + query + "&view=messages");
+      if (page.sessionId !== selected.id) throw new Error("会话不匹配");
+      return page;
+    }, setHistoryCursor);
+    if (changed && !listDue) await refreshList();
+  }
+}
+
 async function loadList(cursor) {
   if (!connected || listing || sending) return;
   const task = new AbortController();
   const deadline = readDeadline(task);
   listing = task;
+  sync.stop();
   alertIn($("listError"));
   $("moreSessions").disabled = $("reloadList").disabled = true;
   try {
     const page = await request("/sessions" + pageQuery(cursor), task.signal);
     if (task.signal.aborted) return;
-    const items = new Map((cursor ? sessions : []).map(s => [s.id, s]));
-    for (const s of page.sessions) items.set(s.id, s);
-    sessions = [...items.values()];
-    nextList = page.nextCursor;
-    if (!current && sessions.length) {
-      select(sessions[0]);
-    } else {
-      if (current && items.has(current.id)) {
-        current = items.get(current.id);
-        missingSession = false;
-        renderHeader();
-      } else if (current && !current.projectId && !nextList) {
-        // A session may have moved to a later page. Only a complete list
-        // can confirm its disappearance.
-        missingSession = true;
-        const draft = drafts.get(current.id);
-        if (draft) delete draft.offer;
-      }
-      renderProjects();
-      updateSend();
-    }
+    if (!cursor) lastListRead = Date.now();
+    applyList(page, cursor);
   } catch (error) {
     if (listing !== task || task.signal.reason?.name === "AbortError") return;
     alertIn($("listError"), failure(task.signal.reason || error));
@@ -300,6 +356,7 @@ $("reloadList").onclick = () => loadList();
 
 function lock() {
   connected = false;
+  sync.stop();
   clearTimeout(queueTimer);
   // An expired login stops background polling for all sessions.
   // Keep unresolved receipts until the user checks the original conversation.
@@ -327,7 +384,7 @@ function clear() {
   search.value = message.value = "";
   alertIn($("listError"));
   alertIn($("notice"));
-  log.replaceChildren();
+  timeline.reset();
   $("choices").replaceChildren();
   $("projects").replaceChildren();
   renderHeader();
@@ -411,6 +468,7 @@ function renderHeader() {
 function select(session, missing = false) {
   if (sending) return alertIn($("notice"), "正在回复，完成后可切换会话");
   clearTimeout(queueTimer);
+  sync.stop();
   reading?.abort();
   reading = null;
   current = session;
@@ -418,7 +476,7 @@ function select(session, missing = false) {
   missingSession = missing;
   nextHistory = null;
   alertIn($("notice"));
-  log.replaceChildren();
+  timeline.reset();
   $("older").hidden = true;
   renderHeader();
   document.body.classList.toggle("connected", connected);
@@ -507,6 +565,11 @@ document.addEventListener("visibilitychange", () => {
   scheduleQueueCheck();
 });
 
+function setHistoryCursor(cursor) {
+  nextHistory = cursor;
+  $("older").hidden = !cursor;
+}
+
 async function loadHistory(cursor, background = false) {
   if (!connected || !current || current.projectId) return;
   clearTimeout(queueTimer);
@@ -536,12 +599,15 @@ async function loadHistory(cursor, background = false) {
       return;
     }
     const height = scroll.scrollHeight;
-    if (!cursor || log.querySelector(":scope > p")) log.replaceChildren();
-    log.prepend(historyRows(current, page.turns));
+    if (cursor) {
+      log.querySelector(":scope > p")?.remove();
+      log.prepend(historyRows(current, page.turns));
+    } else {
+      timeline.reset(current, page.turns);
+    }
     reconcileDraft(page.turns);
     if (!log.childElementCount) log.append(el("p", "", "暂无文字消息"));
-    nextHistory = page.nextCursor;
-    $("older").hidden = !nextHistory;
+    setHistoryCursor(page.nextCursor);
     scroll.scrollTop = cursor ? scroll.scrollTop + scroll.scrollHeight - height : scroll.scrollHeight;
     message.disabled = false;
   } catch (error) {
@@ -564,6 +630,7 @@ $("older").onclick = () => loadHistory(nextHistory);
 $("reload").onclick = () => loadHistory();
 
 function updateSend() {
+  sync.schedule();
   const pending = queued.get(current?.id);
   const offer = !missingSession && drafts.get(current?.id)?.offer;
   const expired = pending && pending.until <= Date.now();
@@ -730,7 +797,8 @@ $("composer").onsubmit = async e => {
     });
     if (sending !== task) return;
     const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
-    answer.finish(result);
+    answer.finish(result.text);
+    timeline.submitted(result.turnId, [question, answer.row]);
     if (pinned) scroll.scrollTop = scroll.scrollHeight;
     drafts.delete(current.id);
     alertIn($("notice"));

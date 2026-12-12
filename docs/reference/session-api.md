@@ -53,7 +53,7 @@
 | 请求 | 参数 | 返回字段 |
 | --- | --- | --- |
 | `GET /sessions` | 可选 `cwd`、`limit`、`cursor` | `sessions`、`nextCursor` |
-| `GET /sessions/{id}/history` | 可选 `limit`、`cursor` | `sessionId`、`turns`、`nextCursor` |
+| `GET /sessions/{id}/history` | 可选 `limit`、`cursor`、`view` | `sessionId`、`turns`、`nextCursor` |
 
 从列表取原生 `id`，编码为一个 URL 路径段。不要用标题或目录作 ID。以下参数只适用于上表对应的接口。
 
@@ -61,6 +61,7 @@
 | --- | --- |
 | `cwd` | 省略时不按目录筛选。相对路径按代理进程的工作目录解析，远程调用建议传代理电脑上的绝对路径。 |
 | `limit` | 省略或为空时默认 25。HTTP 层接受 1 至 2147483647 的十进制整数。列表按会话计数，历史按轮次计数。 |
+| `view` | 仅用于历史。省略时保留现有轮次结构。`view=messages` 返回轮次 ID、状态、结束时间、错误摘要、用户和助手文字及相关回执 ID，省去工具输出及图片。其他非空值返回 `400`。 |
 | `cursor` | 首页省略。翻页时保留原筛选条件，将同一接口上页的 `nextCursor` 原样作为查询参数值进行 URL 编码。返回 `null` 表示已到末页。列表和历史的游标不可混用。 |
 
 列表项格式如下。时间戳 `updatedAt` 的单位是秒。DSH 切换工作目录后，`cwd` 是当前目录，`originalCwd` 表示不同的创建目录。
@@ -196,4 +197,4 @@ Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[�
 
 内嵌网页首次连接时，确认或恢复登录、获取项目和会话列表首页共用 60 秒。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页自动核对最近 3 轮，必要时可手动翻页。停止跟踪不会撤回已提交的消息。
 
-共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。相关实现见 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。
+共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。相关实现见[前台同步](../../local-proxy/internal/httpapi/web/sync.js)和 [HTTP 处理](../../local-proxy/internal/httpapi/handler.go)、[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)、[DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)和[网页请求与跟踪](../../local-proxy/internal/httpapi/web/app.js)。

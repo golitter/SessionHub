@@ -211,5 +211,5 @@ export async function readReply(response, session, update, onCreated, onAccepted
   }
   const turn = terminal.params?.turn;
   if (turn?.status !== "completed") throw new Error(turn?.error?.message || "本轮未完成，请刷新对话确认");
-  return (final + partial).trimEnd();
+  return { text: (final + partial).trimEnd(), turnId: turn.id || terminal.turnId };
 }
