@@ -26,12 +26,29 @@ type pageResult[T any] struct {
 }
 
 type thread struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Preview       string `json:"preview"`
-	Cwd           string `json:"cwd"`
-	ModelProvider string `json:"modelProvider"`
-	UpdatedAt     int64  `json:"updatedAt"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Preview         string `json:"preview"`
+	Cwd             string `json:"cwd"`
+	ModelProvider   string `json:"modelProvider"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoningEffort"`
+	UpdatedAt       int64  `json:"updatedAt"`
+}
+
+type openedThread struct {
+	Thread          thread `json:"thread"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoningEffort"`
+}
+
+// Start and resume report the active configuration at the top level.
+// Keep its model and effort together, even when the effort is unset.
+func (r openedThread) current() thread {
+	if r.Model != "" {
+		r.Thread.Model, r.Thread.ReasoningEffort = r.Model, r.ReasoningEffort
+	}
+	return r.Thread
 }
 
 type turn struct {
@@ -84,6 +101,7 @@ func (a Adapter) ListSessions(ctx context.Context, cwd string, page session.Page
 		sessions = append(sessions, session.Session{
 			ID: item.ID, Agent: "codex", Title: title, Cwd: item.Cwd,
 			ModelProvider: item.ModelProvider, UpdatedAt: item.UpdatedAt,
+			Model: item.Model, ReasoningEffort: item.ReasoningEffort,
 		})
 	}
 	return session.SessionPage{Sessions: sessions, NextCursor: result.NextCursor}, nil
@@ -129,9 +147,7 @@ func (a Adapter) StartSession(ctx context.Context, cwd, text string, emit func(s
 	}
 	defer connection.close()
 
-	var created struct {
-		Thread thread `json:"thread"`
-	}
+	var created openedThread
 	if err := connection.call(ctx, "thread/start", map[string]string{"cwd": cwd}, &created, nil); err != nil {
 		return err
 	}
@@ -141,11 +157,15 @@ func (a Adapter) StartSession(ctx context.Context, cwd, text string, emit func(s
 	if err := session.CheckProject(cwd, created.Thread.Cwd); err != nil {
 		return err
 	}
-	if err := emit(session.Event{Type: "session.created", SessionID: created.Thread.ID, Cwd: cwd}); err != nil {
+	target := created.current()
+	if err := emit(session.Event{
+		Type: "session.created", SessionID: target.ID, Cwd: cwd,
+		Model: target.Model, ReasoningEffort: target.ReasoningEffort,
+	}); err != nil {
 		return err
 	}
 	// A blank thread may not have a persisted rollout until its first turn.
-	return connection.startTurn(ctx, created.Thread, text, emit)
+	return connection.startTurn(ctx, target, text, emit)
 }
 
 // SendSessionMessage resumes an existing Codex session and starts a turn with text.
@@ -162,9 +182,7 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 	}
 	defer connection.close()
 
-	var resumed struct {
-		Thread thread `json:"thread"`
-	}
+	var resumed openedThread
 	if err := connection.call(ctx, "thread/resume", map[string]any{
 		"threadId": sessionID, "excludeTurns": true,
 	}, &resumed, nil); err != nil {
@@ -179,7 +197,7 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 		return errors.New("Codex returned a different session ID")
 	}
 
-	return connection.startTurn(ctx, resumed.Thread, text, emit)
+	return connection.startTurn(ctx, resumed.current(), text, emit)
 }
 
 func (connection *client) startTurn(ctx context.Context, target thread, text string, emit func(session.Event) error) error {
@@ -200,7 +218,10 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := emit(session.Event{Type: "turn.accepted", SessionID: sessionID, TurnID: started.Turn.ID, Cwd: target.Cwd}); err != nil {
+	if err := emit(session.Event{
+		Type: "turn.accepted", SessionID: sessionID, TurnID: started.Turn.ID, Cwd: target.Cwd,
+		Model: target.Model, ReasoningEffort: target.ReasoningEffort,
+	}); err != nil {
 		return err
 	}
 	for {

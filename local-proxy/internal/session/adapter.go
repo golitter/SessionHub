@@ -101,13 +101,15 @@ type PageOptions struct {
 }
 
 type Session struct {
-	ID            string `json:"id"`
-	Agent         string `json:"agent"`
-	Title         string `json:"title"`
-	Cwd           string `json:"cwd"`
-	OriginalCwd   string `json:"originalCwd,omitempty"`
-	ModelProvider string `json:"modelProvider"`
-	UpdatedAt     int64  `json:"updatedAt"`
+	ID              string `json:"id"`
+	Agent           string `json:"agent"`
+	Title           string `json:"title"`
+	Cwd             string `json:"cwd"`
+	OriginalCwd     string `json:"originalCwd,omitempty"`
+	ModelProvider   string `json:"modelProvider"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	UpdatedAt       int64  `json:"updatedAt"`
 }
 
 type SessionPage struct {
@@ -122,15 +124,17 @@ type HistoryPage struct {
 }
 
 type Event struct {
-	Type      string          `json:"type"`
-	SessionID string          `json:"sessionId,omitempty"`
-	TurnID    string          `json:"turnId,omitempty"`
-	RequestID string          `json:"requestId,omitempty"`
-	Cwd       string          `json:"cwd,omitempty"`
-	Method    string          `json:"method,omitempty"`
-	Params    json.RawMessage `json:"params,omitempty"`
-	Message   string          `json:"message,omitempty"`
-	ErrorCode string          `json:"errorCode,omitempty"`
+	Type            string          `json:"type"`
+	SessionID       string          `json:"sessionId,omitempty"`
+	TurnID          string          `json:"turnId,omitempty"`
+	RequestID       string          `json:"requestId,omitempty"`
+	Cwd             string          `json:"cwd,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	ReasoningEffort string          `json:"reasoningEffort,omitempty"`
+	Method          string          `json:"method,omitempty"`
+	Params          json.RawMessage `json:"params,omitempty"`
+	Message         string          `json:"message,omitempty"`
+	ErrorCode       string          `json:"errorCode,omitempty"`
 
 	// Terminal signals that this event carries the turn's final outcome.
 	Terminal bool `json:"-"`

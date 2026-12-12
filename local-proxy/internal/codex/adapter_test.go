@@ -50,6 +50,17 @@ func fakeAppServer() error {
 			return err
 		}
 		var result json.RawMessage
+		if request.Method == "thread/resume" || request.Method == "turn/start" {
+			var params map[string]json.RawMessage
+			if err := json.Unmarshal(request.Params, &params); err != nil {
+				return err
+			}
+			for _, key := range []string{"model", "modelProvider", "effort", "reasoningEffort", "config"} {
+				if _, ok := params[key]; ok {
+					return fmt.Errorf("read-only model display must not supply %s in %s", key, request.Method)
+				}
+			}
+		}
 		switch request.Method {
 		case "initialize":
 			if err := json.Unmarshal(request.Params, &init); err != nil {
@@ -70,6 +81,12 @@ func fakeAppServer() error {
 				return fmt.Errorf("unexpected list parameters: %+v", params)
 			}
 			result = json.RawMessage(`{"data":[{"id":"session-a","preview":"旧会话"}],"nextCursor":"next-list"}`)
+			if mode == "list-models" {
+				result = json.RawMessage(`{"data":[
+					{"id":"session-a","modelProvider":"local","model":"sample-a","reasoningEffort":"high"},
+					{"id":"session-b","modelProvider":"local","model":null,"reasoningEffort":null}
+				]}`)
+			}
 		case "thread/turns/list":
 			var params struct {
 				session.PageOptions
@@ -131,7 +148,10 @@ func fakeAppServer() error {
 			if mode == "new-wrong-directory" {
 				params["cwd"] = "."
 			}
-			result, _ = json.Marshal(map[string]thread{"thread": {ID: "session-a", Cwd: params["cwd"]}})
+			result, _ = json.Marshal(map[string]any{
+				"thread": map[string]any{"id": "session-a", "cwd": params["cwd"]},
+				"model":  "sample-a", "reasoningEffort": "high",
+			})
 		case "thread/resume":
 			if strings.HasPrefix(mode, "new") {
 				return errors.New("a fresh session must not be resumed")
@@ -150,6 +170,10 @@ func fakeAppServer() error {
 			}
 			if wrongSession {
 				result = json.RawMessage(`{"thread":{"id":"other-session"}}`)
+			} else if mode == "resume-model" {
+				result = json.RawMessage(`{"thread":{"id":"session-a","cwd":"worktree","model":"sample-b","reasoningEffort":"low"}}`)
+			} else if mode == "resume-unset-effort" {
+				result = json.RawMessage(`{"model":"sample-c","reasoningEffort":null,"thread":{"id":"session-a","cwd":"worktree","model":"sample-b","reasoningEffort":"low"}}`)
 			} else {
 				result = json.RawMessage(`{"thread":{"id":"session-a","cwd":"worktree"}}`)
 			}
@@ -231,6 +255,56 @@ func TestListSessionsPassesPaginationAndWorkingDirectory(t *testing.T) {
 	}
 }
 
+func checkModelJSON(t *testing.T, value any, model, effort string) {
+	t.Helper()
+	b, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"model": model, "reasoningEffort": effort} {
+		got, present := fields[key]
+		if want == "" && present || want != "" && got != want {
+			t.Errorf("unexpected %s in %s, want %q or omit when empty", key, b, want)
+		}
+	}
+}
+
+func TestListSessionsShowsOnlyKnownModelAndEffort(t *testing.T) {
+	adapter := testAdapter(t, "list-models")
+	t.Setenv("SESSIONHUB_TEST_CWD", "")
+	page, err := adapter.ListSessions(context.Background(), "", session.PageOptions{Limit: 2, Cursor: "previous-list"})
+	if err != nil || len(page.Sessions) != 2 {
+		t.Fatalf("list: %+v %v", page, err)
+	}
+	checkModelJSON(t, page.Sessions[0], "sample-a", "high")
+	checkModelJSON(t, page.Sessions[1], "", "")
+}
+
+func TestSendReportsResumedModelWithoutOverridingIt(t *testing.T) {
+	for _, tc := range []struct{ mode, model, effort string }{
+		{"resume-model", "sample-b", "low"},
+		{"resume-unset-effort", "sample-c", ""},
+		{"early-events", "", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			adapter := testAdapter(t, tc.mode)
+			var events []session.Event
+			err := adapter.SendSessionMessage(context.Background(), "session-a", "继续", func(event session.Event) error {
+				events = append(events, event)
+				return nil
+			})
+			if err != nil || len(events) == 0 || events[0].Type != "turn.accepted" {
+				t.Fatalf("resume: %+v %v", events, err)
+			}
+			checkModelJSON(t, events[0], tc.model, tc.effort)
+		})
+	}
+}
+
 func TestReadSessionHistoryPassesPaginationAndPreservesTurns(t *testing.T) {
 	adapter := testAdapter(t, "history")
 	options := session.PageOptions{Limit: 2, Cursor: "previous-turn"}
@@ -293,6 +367,8 @@ func TestStartSessionUsesFreshThreadAndSameConnection(t *testing.T) {
 					events[1].Type != "turn.accepted" || events[1].SessionID != events[0].SessionID || !events[3].Terminal {
 					t.Fatalf("new session: %v %+v", err, events)
 				}
+				checkModelJSON(t, events[0], "sample-a", "high")
+				checkModelJSON(t, events[1], "sample-a", "high")
 			}
 		})
 	}
