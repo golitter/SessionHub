@@ -1,0 +1,816 @@
+// Run with Node and Playwright against a freshly built SessionHub binary.
+// Only the external session data is simulated. The page comes from the binary.
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { chromium } = require("playwright");
+
+const token = "web-test-only";
+let proxy, browser, url;
+before(async () => {
+  proxy = spawn(process.argv[2], ["serve", "-listen", "127.0.0.1:0", "-codex", "unused-test-codex"], {
+    env: { ...process.env, SESSIONHUB_TOKEN: token, SESSIONHUB_MAIL_CONFIG: "off" },
+  });
+  const [line] = await once(proxy.stderr, "data");
+  url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+  assert.ok(url, String(line));
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  proxy?.kill();
+  await browser?.close();
+});
+
+async function open(t, width = 1280, lan = false) {
+  const page = await browser.newPage({ viewport: { width, height: 800 } });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(3500);
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  // Exercise an ordinary HTTP origin without exposing the test server or
+  // sending traffic to the example address. Only load assets from loopback.
+  const origin = lan ? "http://192.168.1.5:3210" : url;
+  if (lan) {
+    await page.route("**/*", async route => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname !== "/" && !pathname.startsWith("/web/")) return route.abort();
+      return route.fulfill({ response: await page.request.get(url + pathname) });
+    });
+  }
+  const response = await page.goto(origin);
+  assert.equal(response.status(), 200, "the proxy must serve its web interface");
+  return page;
+}
+
+function button(page, name) {
+  return page.getByRole("button", { name, exact: true });
+}
+
+const user = text => ({ type: "userMessage", content: [{ type: "text", text }] });
+const reply = text => ({ type: "agentMessage", text });
+const topic = (id, agent) => ({ id, agent, title: "测试会话 " + id, cwd: "/tmp/中文项目", updatedAt: 1720000000, modelProvider: "test" });
+
+async function connect(page, agent, send) {
+  await page.route("**/api/v1/**", route => {
+    const request = route.request();
+    const { pathname, searchParams } = new URL(request.url());
+    const cursor = searchParams.get("cursor");
+    if (request.headers().authorization !== "Bearer " + token) return route.continue();
+    if (pathname === "/api/v1/sessions") {
+      if (cursor === "page / 2") return route.fulfill({ json: { sessions: [topic("B", agent)], nextCursor: null } });
+      return route.fulfill({ json: { sessions: [topic("A", agent)], nextCursor: "page / 2" } });
+    }
+    if (pathname.endsWith("/history")) {
+      const id = pathname.split("/")[4];
+      const older = cursor === "older+";
+      const turns = older
+        ? [{ id: "t0", status: "completed", items: [user("最早的问题")] }]
+        : [{ id: "t1", status: "completed", items: [user("问题 " + id), reply("回复 " + id + " <b>原文</b>")] }];
+      return route.fulfill({ json: { sessionId: id, turns, nextCursor: older ? null : "older+" } });
+    }
+    if (pathname === "/api/v1/sessions/A/messages") return send(route);
+    return route.abort();
+  });
+  await page.getByLabel("访问令牌", { exact: true }).fill(token);
+  await page.getByRole("button", { name: /^连接(本机|代理)$/ }).click();
+  await page.getByText("回复 A <b>原文</b>", { exact: true }).waitFor();
+}
+
+test("phone can browse examples, search and reject a wrong token", async t => {
+  const page = await open(t, 375);
+  await button(page, "打开会话列表").click();
+  const search = page.getByRole("searchbox");
+  await search.fill("不存在的会话");
+  await page.getByText("没有匹配的会话").waitFor();
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await page.getByLabel("访问令牌", { exact: true }).fill("wrong");
+  await button(page, "连接本机").click();
+  await page.getByRole("alert").filter({ hasText: "令牌" }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  assert.equal(await page.getByLabel("访问令牌", { exact: true }).evaluate(i => i === document.activeElement), true);
+  assert.ok(await page.getByRole("log").locator("pre").first().evaluate(pre => pre.scrollWidth <= pre.clientWidth));
+});
+
+test("LAN login identifies the proxy and warns about HTTP before entry", async t => {
+  const page = await open(t, 375, true);
+  await button(page, "连接代理").waitFor();
+  assert.match(await page.locator("#hint").innerText(), /未加密/);
+  await button(page, "查看指引").click();
+  const guide = await page.getByRole("dialog").innerText();
+  assert.match(guide, /局域网/);
+  assert.match(guide, /SessionHub bearer token/);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 375);
+});
+
+test("copying on LAN HTTP uses only the requested plain text and reports a denied copy", async t => {
+  const page = await open(t, 375, true);
+  assert.equal(await page.evaluate(() => typeof navigator.clipboard), "undefined");
+  await page.evaluate(() => {
+    window.copies = [];
+    document.execCommand = command => {
+      const field = document.activeElement;
+      window.copies.push([command, field.value.slice(field.selectionStart, field.selectionEnd)]);
+      return window.copies.length < 3;
+    };
+  });
+  const source = await page.locator("#log pre").first().textContent();
+  await button(page, "复制代码").first().click();
+  assert.deepEqual(await page.evaluate(() => window.copies), [["copy", source]]);
+  await button(page, "复制回复").click();
+  const response = await page.evaluate(() => window.copies[1][1]);
+  assert.ok(response.includes(source) && response.includes("同一个请求 ID"));
+  assert.equal(await page.locator("#toast").textContent(), "已复制");
+  await button(page, "复制回复").click();
+  assert.match(await page.locator("#toast").textContent(), /手动复制/);
+  assert.equal(await page.locator("textarea").count(), 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+});
+
+test("email login retries just the session list after exchanging a single-use code", async t => {
+  const page = await open(t, 375, true);
+  const code = "SHM-0123456789abcdefghijklmn";
+  const requests = [];
+  let reads = 0;
+  await page.route("**/api/v1/**", route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    const auth = req.headers().authorization;
+    requests.push([req.method(), req.url().includes(code), path, auth]);
+    if (path === "/api/v1/mail-login") {
+      if (req.method() === "DELETE") return route.fulfill({ status: 204 });
+      return route.fulfill({ json: { token: "temporary-test-token" } });
+    }
+    if (++reads === 1) return route.abort();
+    return route.fulfill({ json: { sessions: [], nextCursor: null } });
+  });
+  await page.getByLabel("访问令牌", { exact: true }).fill(code);
+  await button(page, "连接代理").click();
+  await page.getByRole("alert").filter({ hasText: "无法连接" }).waitFor();
+  await button(page, "连接代理").click();
+  await page.getByText(/请先在原应用中创建会话/).waitFor();
+  assert.deepEqual(requests, [
+    ["POST", false, "/api/v1/mail-login", "Bearer " + code],
+    ["GET", false, "/api/v1/sessions", "Bearer temporary-test-token"],
+    ["GET", false, "/api/v1/sessions", "Bearer temporary-test-token"],
+  ]);
+  assert.equal(await page.locator("#token").inputValue(), "");
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  await button(page, "打开会话列表").click();
+  const refresh = page.waitForResponse("**/api/v1/sessions");
+  await button(page, "刷新会话列表").click();
+  await refresh;
+  const logout = page.waitForRequest("**/api/v1/mail-login");
+  await button(page, "断开连接").click();
+  const request = await logout;
+  assert.equal(request.method(), "DELETE");
+  assert.equal(request.headers().authorization, "Bearer temporary-test-token");
+  await button(page, "连接代理").waitFor();
+});
+
+test("an expired email code is clearly distinguished from an ordinary wrong token", async t => {
+  const page = await open(t);
+  await page.getByLabel("访问令牌", { exact: true }).fill("SHM-0123456789abcdefghijklmn");
+  await button(page, "连接本机").click();
+  const alert = page.getByRole("alert");
+  await alert.waitFor();
+  assert.match(await alert.innerText(), /登录码.*过期/);
+});
+
+test("a stalled list after email login unlocks the form without consuming the code twice", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  let exchanges = 0, lists = 0;
+  await page.route("**/api/v1/mail-login", route => {
+    exchanges++;
+    return route.fulfill({ json: { token: "short-login" } });
+  });
+  await page.route("**/api/v1/sessions", route => {
+    if (++lists === 1) return;
+    return route.fulfill({ json: { sessions: [], nextCursor: null } });
+  });
+  const list = page.waitForRequest("**/api/v1/sessions");
+  const input = page.getByLabel("访问令牌", { exact: true });
+  const code = "SHM-0123456789abcdefghijklmn";
+  await input.fill(code);
+  await button(page, "连接本机").click();
+  await list;
+  await page.clock.fastForward(70000);
+  await page.getByRole("alert").filter({ hasText: "超时" }).waitFor();
+  assert.ok(await input.isEditable());
+  await input.fill(code);
+  await button(page, "连接本机").click();
+  await page.getByText(/请先在原应用中创建会话/).waitFor();
+  assert.equal(exchanges, 1);
+  assert.equal(lists, 2);
+});
+
+test("keyboard navigation can skip the sidebar and return to search", async t => {
+  const page = await open(t);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), "MAIN");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("atlas-web");
+  assert.equal(await page.getByRole("searchbox").inputValue(), "atlas-web");
+  await button(page, "折叠全部项目").click();
+  assert.equal(await page.getByRole("navigation").getByRole("button").count(), 1);
+  await button(page, "展开全部项目").click();
+  assert.ok(await page.getByRole("navigation").getByRole("button").count() > 1);
+});
+
+test("paging and switching preserve order and isolate drafts", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await button(page, "加载更早的消息").click();
+  await page.getByText("最早的问题").waitFor();
+  assert.match(await page.getByRole("log").innerText(), /最早的问题[^]*问题 A[^]*回复 A/);
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("A 的草稿");
+  await button(page, "加载更多会话").click();
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "");
+  await page.getByRole("button", { name: /测试会话 A/ }).click();
+  await page.getByText("问题 A", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "A 的草稿");
+  await button(page, "会话详情").click();
+  await page.getByText("/tmp/中文项目", { exact: true }).waitFor();
+  await button(page, "关闭").click();
+  await button(page, "断开连接").click();
+  await button(page, "连接本机").waitFor();
+  assert.equal(await page.getByText("问题 A", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("/tmp/中文项目", { exact: true }).count(), 0);
+});
+
+test("refresh reflects a changed working directory without discarding the current draft", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("保留这份草稿");
+  const moved = { ...topic("A", "dsh"), cwd: "/tmp/新的工作区", originalCwd: "/tmp/中文项目" };
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: { sessions: [moved], nextCursor: null } }));
+  await button(page, "刷新会话列表").click();
+  await page.getByRole("navigation").getByText("新的工作区").waitFor();
+  await button(page, "会话详情").click();
+  assert.match(await page.getByRole("dialog").innerText(), /新的工作区[^]*中文项目/);
+  await page.keyboard.press("Escape");
+  assert.equal(await input.inputValue(), "保留这份草稿");
+});
+
+test("a refresh blocks writes only after the open session disappears from the complete list", async t => {
+  const page = await open(t);
+  let sends = 0;
+  await connect(page, "codex", route => { sends++; return activeWriter(route); });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("保留这条追问");
+  await input.press("Enter");
+  await button(page, "加入队列").waitFor();
+  let restored = false;
+  await page.route("**/api/v1/sessions*", route => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    if (cursor) return route.fulfill({ json: { sessions: [topic("C", "codex")], nextCursor: null } });
+    return route.fulfill({ json: restored
+      ? { sessions: [topic("A", "codex")], nextCursor: null }
+      : { sessions: [topic("B", "codex")], nextCursor: "more" } });
+  });
+  await button(page, "刷新会话列表").click();
+  await page.getByRole("navigation").getByText("测试会话 B").waitFor();
+  assert.ok(await button(page, "发送消息").isEnabled());
+  await button(page, "加载更多会话").click();
+  await page.getByRole("navigation").getByText("测试会话 C").waitFor();
+  assert.ok(await button(page, "发送消息").isDisabled());
+  await page.getByRole("alert").filter({ hasText: "已不在会话列表" }).waitFor();
+  assert.ok(await button(page, "加入队列").isHidden());
+  assert.equal(await input.inputValue(), "保留这条追问");
+  await input.press("Enter");
+  await button(page, "刷新对话").click();
+  await page.waitForFunction(() => !document.getElementById("reload").disabled);
+  assert.ok(await button(page, "发送消息").isDisabled());
+  restored = true;
+  await button(page, "刷新会话列表").click();
+  await page.getByRole("navigation").getByText("测试会话 A").waitFor();
+  assert.equal(await input.inputValue(), "保留这条追问");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  assert.equal(sends, 1);
+});
+
+test("loading text from an older history page removes the empty transcript hint", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  await page.route("**/A/history", route => route.fulfill({ json: {
+    sessionId: "A", nextCursor: "older+", turns: [{ id: "t1", status: "completed", items: [] }],
+  } }));
+  await button(page, "刷新对话").click();
+  await page.getByText("暂无文字消息").waitFor();
+  await button(page, "加载更早的消息").click();
+  await page.getByText("最早的问题").waitFor();
+  assert.equal(await page.getByText("暂无文字消息").count(), 0);
+});
+
+test("a stalled manual refresh keeps the transcript and draft and allows another refresh", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("保留草稿");
+  await page.route("**/A/history", () => {}, { times: 1 });
+  const request = page.waitForRequest("**/A/history");
+  await button(page, "刷新对话").click();
+  await request;
+  await page.clock.fastForward(70000);
+  await page.getByRole("alert").filter({ hasText: "超时" }).waitFor();
+  assert.ok(await page.getByText("问题 A", { exact: true }).isVisible());
+  assert.equal(await input.inputValue(), "保留草稿");
+  assert.ok(await input.isEditable());
+  await button(page, "刷新对话").click();
+  await page.getByRole("alert").waitFor({ state: "hidden" });
+  await button(page, "加载更早的消息").click();
+  await page.getByText("最早的问题").waitFor();
+  assert.equal(await input.inputValue(), "保留草稿");
+});
+
+function stream(route, events) {
+  return route.fulfill({ contentType: "application/x-ndjson", body: events.map(e => JSON.stringify(e)).join("\n") });
+}
+const accepted = { type: "turn.accepted", sessionId: "A", turnId: "t2" };
+const completed = { type: "codex.event", method: "turn/completed", params: { threadId: "A", turn: { id: "t2", status: "completed" } } };
+
+const activeWriter = route => route.fulfill({
+  status: 409, json: { code: "active_writer", requestId: "draft-a", error: "thread A already has an active writer" },
+});
+
+function queuedHistory(route, clientId, status = "completed") {
+  return route.fulfill({ json: {
+    sessionId: "A", nextCursor: null,
+    turns: [{ id: "queued", status, items: [{ ...user("继续"), clientId }, reply("原会话已回复")] }],
+  } });
+}
+
+test("Codex queues only after confirmation and follows the original reply on LAN", async t => {
+  const page = await open(t, 375, true);
+  await connect(page, "codex", activeWriter);
+  const queued = [];
+  await page.route("**/A/queue", route => {
+    queued.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { sessionId: "A", requestId: "draft-a", queueId: "native-q" } });
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").waitFor();
+  assert.equal(await input.inputValue(), "继续");
+  assert.equal(queued.length, 0);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 375);
+  await page.route("**/A/history*", route => queuedHistory(route, "draft-a"));
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  assert.equal(await input.inputValue(), "");
+  await input.fill("下一条草稿");
+  await page.getByRole("log").getByText("原会话已回复").waitFor({ timeout: 8000 });
+  assert.equal(await input.inputValue(), "下一条草稿");
+  assert.equal(await button(page, "发送消息").isEnabled(), true);
+  assert.deepEqual(queued, [{ text: "继续", requestId: "draft-a" }]);
+});
+
+test("Codex keeps a queue offer with its draft and discards it on edits", async t => {
+  const page = await open(t);
+  await connect(page, "codex", activeWriter);
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").waitFor();
+  await button(page, "加载更多会话").click();
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  assert.equal(await button(page, "加入队列").count(), 0);
+  await page.getByRole("button", { name: /测试会话 A/ }).click();
+  await button(page, "加入队列").waitFor();
+  assert.equal(await input.inputValue(), "继续");
+  await input.fill("换个问题");
+  assert.equal(await button(page, "加入队列").count(), 0);
+});
+
+test("lost queue receipt never resends or treats equal text as proof of delivery", async t => {
+  const page = await open(t);
+  let sends = 0, queues = 0;
+  await connect(page, "codex", route => { sends++; return activeWriter(route); });
+  await page.route("**/A/queue", route => { queues++; return route.abort(); });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").click();
+  await page.getByText(/未确认.*入队/).waitFor();
+  assert.equal(await input.inputValue(), "继续");
+  await input.press("Enter");
+  await page.route("**/A/history*", route => queuedHistory(route, "different-id"));
+  await button(page, "刷新对话").click();
+  await page.getByRole("log").getByText("原会话已回复").waitFor();
+  assert.equal(await input.inputValue(), "继续");
+  assert.ok(await button(page, "发送消息").isDisabled());
+  await page.route("**/A/history*", route => queuedHistory(route, "draft-a"));
+  await button(page, "刷新对话").click();
+  await page.waitForFunction(() => document.querySelector("textarea").value === "");
+  assert.equal(sends, 1);
+  assert.equal(queues, 1);
+});
+
+test("a rejected queue request keeps the draft usable and reports the actual problem", async t => {
+  const page = await open(t);
+  await connect(page, "codex", activeWriter);
+  const input = page.getByRole("textbox", { name: "消息" });
+  for (const [status, reason] of [[401, "令牌"], [501, "不支持排队"], [409, "失效"]]) {
+    await page.route("**/A/queue", route => route.fulfill({ status, json: { error: "rejected" } }));
+    await input.fill("继续");
+    await input.press("Enter");
+    await button(page, "加入队列").click();
+    await page.getByRole("alert").filter({ hasText: reason }).waitFor();
+    assert.equal(await input.inputValue(), "继续");
+    assert.ok(await button(page, "发送消息").isEnabled());
+  }
+});
+
+test("tracking timeout allows a manual check without another submission", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", activeWriter);
+  let writes = 0;
+  await page.route("**/A/queue", route => {
+    writes++;
+    return route.fulfill({ status: 202, json: { sessionId: "A", requestId: "draft-a", queueId: "native-q" } });
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  await input.fill("下一条草稿");
+  await page.clock.fastForward(125000);
+  await button(page, "停止跟踪").click();
+  assert.equal(await input.inputValue(), "下一条草稿");
+  assert.ok(await button(page, "发送消息").isEnabled());
+  assert.equal(writes, 1);
+});
+
+test("a live Codex turn may look interrupted to a separate history reader", async t => {
+  const page = await open(t);
+  await connect(page, "codex", activeWriter);
+  await page.route("**/A/queue", route => route.fulfill({
+    status: 202, json: { sessionId: "A", requestId: "draft-a", queueId: "native-q" },
+  }));
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  await page.route("**/A/history*", route => route.fulfill({ json: {
+    sessionId: "A", nextCursor: null, turns: [{
+      id: "queued", status: "interrupted", completedAt: null, error: null,
+      items: [{ ...user("继续"), clientId: "draft-a" }],
+    }],
+  } }));
+  await button(page, "刷新对话").click();
+  await page.getByRole("log").getByText("继续", { exact: true }).waitFor();
+  await input.fill("下一轮");
+  assert.ok(await button(page, "发送消息").isDisabled());
+  assert.doesNotMatch(await page.getByRole("log").innerText(), /本轮未完成/);
+  await page.route("**/A/history*", route => queuedHistory(route, "draft-a"));
+  await page.getByText("原会话已回复").waitFor({ timeout: 8000 });
+  assert.equal(await input.inputValue(), "下一轮");
+  assert.ok(await button(page, "发送消息").isEnabled());
+});
+
+test("a stalled history request cannot extend the queue tracking deadline", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", activeWriter);
+  await page.route("**/A/queue", route => route.fulfill({
+    status: 202, json: { sessionId: "A", requestId: "draft-a", queueId: "native-q" },
+  }));
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  await input.fill("保留这段文字");
+  await page.route("**/A/history*", () => {});
+  const poll = page.waitForRequest("**/A/history*");
+  await page.clock.fastForward(3100);
+  await poll;
+  await page.clock.fastForward(120000);
+  await button(page, "停止跟踪").click();
+  assert.ok(await button(page, "刷新对话").isEnabled());
+  assert.equal(await input.inputValue(), "保留这段文字");
+  assert.ok(await button(page, "发送消息").isEnabled());
+});
+
+test("an expired login stops background checks and keeps the next draft", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex", activeWriter);
+  await page.route("**/A/queue", route => route.fulfill({
+    status: 202, json: { sessionId: "A", requestId: "draft-a", queueId: "native-q" },
+  }));
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  await button(page, "加入队列").click();
+  await page.getByText(/已加入.*队列/).waitFor();
+  await input.fill("下一条草稿");
+  let reads = 0;
+  await page.route("**/A/history*", route => {
+    reads++;
+    return route.fulfill({ status: 401, json: {} });
+  });
+  await page.clock.fastForward(3100);
+  await page.getByRole("alert").filter({ hasText: "令牌已失效" }).waitFor();
+  await page.clock.fastForward(31000);
+  assert.equal(reads, 1);
+  assert.ok(await button(page, "停止跟踪").isVisible());
+  assert.equal(await input.inputValue(), "下一条草稿");
+});
+
+test("a stalled queue submission preserves the draft and stops waiting without resending", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  let writes = 0;
+  await connect(page, "codex", activeWriter);
+  await page.route("**/A/queue", () => { writes++; });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await input.press("Enter");
+  const submission = page.waitForRequest("**/A/queue");
+  await button(page, "加入队列").click();
+  await submission;
+  await page.clock.fastForward(125000);
+  await button(page, "停止跟踪").waitFor();
+  assert.equal(await input.inputValue(), "继续");
+  assert.ok(await input.isEnabled());
+  assert.ok(await button(page, "发送消息").isDisabled());
+  await button(page, "停止跟踪").click();
+  assert.equal(writes, 1);
+});
+
+test("DSH on LAN HTTP can send and retry without crypto.randomUUID", async t => {
+  const page = await open(t, 390, true);
+  assert.equal(await page.evaluate(() => isSecureContext), false);
+  const sent = [];
+  await connect(page, "dsh", route => {
+    sent.push(route.request().postDataJSON());
+    if (sent.length === 1) return route.fulfill({ status: 409, json: { error: "session/writer-held" } });
+    return stream(route, [
+      { method: "item/completed", params: { threadId: "A", item: reply("收到局域网消息") } },
+      { ...completed, type: "dsh.event" },
+    ]);
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("第一次");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "占用" }).waitFor();
+  await input.press("Enter");
+  await page.getByText("收到局域网消息", { exact: true }).waitFor();
+  await input.fill("第二次");
+  await input.press("Enter");
+  await page.getByText("收到局域网消息", { exact: true }).nth(1).waitFor();
+  assert.ok(sent[0].requestId);
+  assert.deepEqual(sent[0], sent[1]);
+  assert.ok(sent[2].requestId);
+  assert.notEqual(sent[1].requestId, sent[2].requestId);
+});
+
+test("Codex renders the final message once and reports an interrupted stream", async t => {
+  const page = await open(t);
+  const sent = [];
+  await connect(page, "codex", route => {
+    sent.push(route.request().postDataJSON());
+    const params = { threadId: "A", turnId: "t2" };
+    return stream(route, sent.length > 1 ? [accepted] : [
+      accepted,
+      { type: "codex.event", method: "item/agentMessage/delta", params: { ...params, itemId: "x", delta: "实际" } },
+      { type: "codex.event", method: "item/completed", params: { ...params, item: { ...reply("实际回复"), id: "x" } } },
+      completed,
+    ]);
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("新提问");
+  await input.press("Enter");
+  await page.getByText("实际回复", { exact: true }).waitFor();
+  assert.equal((await page.getByRole("log").innerText()).match(/实际/g).length, 1);
+  assert.deepEqual(sent, [{ text: "新提问" }]);
+  await input.fill("第二次提问");
+  await button(page, "发送消息").click();
+  await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
+  assert.equal(sent.length, 2);
+});
+
+test("DSH conflict retains the draft and reuses its request ID on retry", async t => {
+  const page = await open(t, 390);
+  const sent = [];
+  await connect(page, "dsh", route => {
+    const data = route.request().postDataJSON();
+    sent.push(data);
+    if (sent.length === 1) return route.fulfill({ status: 409, json: { error: "session/writer-held" } });
+    return stream(route, [
+      { type: "turn.accepted", sessionId: "A", requestId: data.requestId },
+      { type: "dsh.event", method: "item/completed", params: { threadId: "A", turnId: "t2", item: reply("重试成功") } },
+      { ...completed, type: "dsh.event" },
+    ]);
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("继续");
+  await button(page, "发送消息").click();
+  await page.getByRole("alert").filter({ hasText: "占用" }).waitFor();
+  assert.equal(await input.inputValue(), "继续");
+  await button(page, "发送消息").click();
+  await page.getByText("重试成功", { exact: true }).waitFor();
+  assert.ok(sent[0].requestId);
+  assert.deepEqual(sent[0], sent[1]);
+  assert.equal(sent.length, 2);
+});
+
+test("an unresponsive direct send eventually releases the composer without resubmitting", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  const sent = [];
+  await connect(page, "dsh", route => {
+    sent.push(route.request().postDataJSON());
+    if (sent.length === 1) return;
+    return stream(route, [{ ...completed, type: "dsh.event" }]);
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("超时的提问");
+  const post = page.waitForRequest("**/A/messages");
+  await input.press("Enter");
+  await post;
+  await page.clock.fastForward(300000);
+  assert.ok(await input.isDisabled(), "allow the proxy its full five-minute turn");
+  await page.clock.fastForward(60000);
+  await page.getByRole("alert").filter({ hasText: "超时" }).waitFor();
+  assert.equal(sent.length, 1);
+  assert.ok(await input.isEditable());
+  assert.equal(await input.inputValue(), "超时的提问");
+  await input.press("Enter");
+  await page.getByText("本轮没有文字回复").waitFor();
+  assert.deepEqual(sent[0], sent[1]);
+  assert.equal(sent.length, 2);
+});
+
+test("refresh after a dropped DSH stream clears only a confirmed draft", async t => {
+  const page = await open(t);
+  const input = page.getByRole("textbox", { name: "消息" });
+  let requestId;
+  await connect(page, "dsh", route => {
+    requestId = route.request().postDataJSON().requestId;
+    return stream(route, [{ type: "turn.accepted", sessionId: "A", requestId }]);
+  });
+  await input.fill("测试断线");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
+  assert.equal(await input.inputValue(), "测试断线");
+  await page.route("**/A/history*", route => route.fulfill({ json: {
+    sessionId: "A", nextCursor: null, turns: [{
+      id: "t2", status: "completed", items: [{ ...user("测试断线"), requestId }, reply("已写回")],
+    }],
+  } }));
+  await button(page, "刷新对话").click();
+  await page.getByText("已写回").waitFor();
+  assert.equal(await input.inputValue(), "");
+});
+
+test("a deliberate resend after a terminal DSH model failure starts a fresh turn", async t => {
+  const page = await open(t);
+  const sent = [];
+  await connect(page, "dsh", route => {
+    const { requestId } = route.request().postDataJSON();
+    sent.push(requestId);
+    return stream(route, [
+      { type: "turn.accepted", sessionId: "A", requestId },
+      { type: "turn.error", sessionId: "A", requestId, turnId: "t2", errorCode: "AUTH", message: "DSH turn failed (AUTH)" },
+    ]);
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("再试一次");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "AUTH" }).waitFor();
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "AUTH" }).waitFor();
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0], sent[1]);
+});
+
+test("DSH history does not clear a dropped draft based on an earlier answer", async t => {
+  const page = await open(t);
+  const sent = [];
+  await connect(page, "dsh", route => {
+    const { requestId } = route.request().postDataJSON();
+    sent.push(requestId);
+    return stream(route, [{ type: "turn.accepted", sessionId: "A", requestId }]);
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("追问内容");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
+  await page.route("**/A/history*", route => route.fulfill({ json: {
+    sessionId: "A", nextCursor: null, turns: [{
+      id: "t2", status: "completed", items: [reply("之前的回答"), { ...user("追问内容"), requestId: sent[0] }],
+    }],
+  } }));
+  await button(page, "刷新对话").click();
+  await page.getByText("之前的回答").waitFor();
+  assert.equal(await input.inputValue(), "追问内容");
+  await page.getByRole("alert").filter({ hasText: "没有文字回复" }).waitFor();
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0], sent[1]);
+});
+
+test("DSH preserves an uncertain ID and retires it on confirmed interruption without an error code", async t => {
+  const page = await open(t);
+  const sent = [];
+  await connect(page, "dsh", route => {
+    const { requestId } = route.request().postDataJSON();
+    sent.push(requestId);
+    const end = sent.length === 1 ? { message: "上游断开" } : { turnId: "t2", message: "本轮中止" };
+    return stream(route, [
+      { type: "turn.accepted", sessionId: "A", requestId },
+      { type: "turn.error", sessionId: "A", requestId, ...end },
+    ]);
+  });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("重新开始");
+  for (const reason of ["上游断开", "本轮中止", "本轮中止"]) {
+    await input.press("Enter");
+    await page.getByRole("alert").filter({ hasText: reason }).waitFor();
+    assert.equal(await input.inputValue(), "重新开始");
+  }
+  assert.equal(sent.length, 3);
+  assert.equal(sent[0], sent[1]);
+  assert.notEqual(sent[1], sent[2]);
+});
+
+test("split UTF-8 renders before the response closes and the composer waits for EOF", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  // A fulfilled Playwright route delivers the whole body at once. Keep this
+  // response open after its final event, as a CLI can still be shutting down.
+  await page.evaluate(({ accepted, completed }) => {
+    const fetch = window.fetch;
+    window.fetch = (url, init) => {
+      if (init?.method !== "POST") return fetch(url, init);
+      return new Response(new ReadableStream({
+        start(controller) {
+          const delta = { method: "item/agentMessage/delta", params: { threadId: "A", turnId: "t2", delta: "分段回答" } };
+          const data = new TextEncoder().encode([accepted, delta, completed].map(e => JSON.stringify(e) + "\n").join(""));
+          const cut = data.findIndex(b => b > 127) + 1;
+          controller.enqueue(data.slice(0, cut));
+          controller.enqueue(data.slice(cut));
+          window.finishResponse = () => controller.close();
+        },
+      }));
+    };
+  }, { accepted, completed });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("分段提问");
+  await input.press("Enter");
+  await page.getByText("分段回答", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "", "avoid showing the sent question in both the transcript and draft");
+  assert.ok(await input.isDisabled(), "prematurely abandoned the streaming response");
+  await page.evaluate(() => window.finishResponse());
+  await page.waitForFunction(() => !document.querySelector("textarea").disabled);
+  assert.equal(await input.inputValue(), "");
+});
+
+test("a disconnect after turn completion keeps the answer and never restores a sent prompt", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await page.evaluate(({ accepted, completed }) => {
+    const fetch = window.fetch;
+    window.fetch = (url, init) => {
+      if (init?.method !== "POST") return fetch(url, init);
+      return new Response(new ReadableStream({
+        start(controller) {
+          const item = { method: "item/completed", params: {
+            threadId: "A", turnId: "t2", item: { type: "agentMessage", text: "已完成的回复" },
+          } };
+          controller.enqueue(new TextEncoder().encode([accepted, item, completed].map(e => JSON.stringify(e) + "\n").join("")));
+          window.dropConnection = () => controller.error(new TypeError("network disconnected"));
+        },
+      }));
+    };
+  }, { accepted, completed });
+  const input = page.getByRole("textbox", { name: "消息" });
+  await input.fill("已经提交的问题");
+  await input.press("Enter");
+  await page.getByText("已完成的回复", { exact: true }).waitFor();
+  await page.evaluate(() => window.dropConnection());
+  await page.waitForFunction(() => !document.querySelector("textarea").disabled);
+  assert.equal(await input.inputValue(), "");
+  assert.match(await page.getByRole("log").innerText(), /已经提交的问题[^]*已完成的回复/);
+  assert.ok(await button(page, "发送消息").isDisabled());
+});

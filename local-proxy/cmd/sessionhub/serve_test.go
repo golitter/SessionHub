@@ -209,6 +209,7 @@ func TestServeSecondAddressSharesPortAndToken(t *testing.T) {
 			path, key string
 			status    int
 		}{
+			{"/", "", http.StatusOK},
 			{"/api/v1/sessions", "", http.StatusUnauthorized},
 			{"/api/v1/sessions", "wrong", http.StatusUnauthorized},
 			{"/api/v1/sessions?limit=0", token, http.StatusBadRequest},

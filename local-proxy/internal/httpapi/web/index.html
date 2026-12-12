@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>SessionHub</title>
+  <link rel="icon" href="/web/logo.svg">
+  <link rel="stylesheet" href="/web/app.css">
+  <script type="module" src="/web/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true">
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M7 4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H9l-5 2v-3a4 4 0 0 1-1-3V8a4 4 0 0 1 4-4Z"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-fold" viewBox="0 0 24 24"><path d="m6 3 6 6 6-6M6 21l6-6 6 6"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="m6 9 6-6 6 6M6 15l6 6 6-6"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M12 18v3M8 21h8"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a3 3 0 1 1 5 2c-1 1-2.2 1-2.2 3M12 17v.1"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m7-13 5 5-5 5m5-5H9"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.9 13a9.2 9.2 0 1 1-10-10 7.7 7.7 0 0 0 10 10Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.3"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M4 10A8 8 0 0 1 18 7l2 2m0-5v5h-5m5 5a8 8 0 0 1-14 3l-2-2m0 5v-5h5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2.2"/><path d="M15 5V4.5A1.5 1.5 0 0 0 13.5 3h-9A1.5 1.5 0 0 0 3 4.5v10A1.5 1.5 0 0 0 4.5 16H5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1.4a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5V20"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 6 6 6-6 6m8 0h6"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><path d="M12 13a5.8 5.8 0 1 0-1-5.8L3 15v5h5v-3h3v-3z"/><circle cx="17.5" cy="6.5" r=".7"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12q10-15 20 0-10 15-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-hide" viewBox="0 0 24 24"><path d="M2 3l20 18M9 5q7-2 13 7l-3 4M5 8l-3 4q6 9 13 7M9 10q-1 5 5 5"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  </svg>
+  <a class="skip" href="#conversation">跳到对话</a>
+  <aside id="sidebar" aria-label="会话列表">
+    <div class="brand" translate="no">
+      <img src="/web/logo.svg" alt="" width="36" height="36">SessionHub
+      <button id="collapse" class="icon" aria-label="收起会话列表" title="收起会话列表"><svg aria-hidden="true"><use href="#i-panel"/></svg></button>
+    </div>
+    <label class="search">
+      <svg aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="search" type="search" name="search" autocomplete="off" placeholder="搜索会话…" aria-label="搜索会话" aria-keyshortcuts="Control+k Meta+k">
+      <kbd>Ctrl K</kbd>
+    </label>
+    <div class="list-head">
+      <span id="listTitle">示例项目</span>
+      <button id="reloadList" class="icon" aria-label="刷新会话列表" title="刷新会话列表" hidden><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+      <button id="fold" class="icon" aria-label="折叠全部项目" title="折叠全部项目"><svg aria-hidden="true"><use href="#i-fold"/></svg></button>
+    </div>
+    <nav aria-label="项目">
+      <div id="projects"></div>
+      <button id="moreSessions" class="plain" hidden>加载更多会话</button>
+      <p id="listError" role="alert" hidden></p>
+    </nav>
+    <div class="connection">
+      <span class="device"><svg aria-hidden="true"><use href="#i-monitor"/></svg></span>
+      <div><strong id="proxy">本机代理</strong><span id="status" role="status">未连接</span></div>
+      <button id="help" class="icon" aria-label="如何连接" title="如何连接"><svg aria-hidden="true"><use href="#i-help"/></svg></button>
+      <button id="disconnect" class="icon" aria-label="断开连接" title="断开连接" hidden><svg aria-hidden="true"><use href="#i-exit"/></svg></button>
+    </div>
+  </aside>
+  <div id="scrim"></div>
+  <main id="conversation" tabindex="-1">
+    <header>
+      <button id="open" class="icon" aria-label="打开会话列表" title="打开会话列表"><svg aria-hidden="true"><use href="#i-panel"/></svg></button>
+      <div class="crumb"><svg aria-hidden="true"><use href="#i-folder"/></svg><span id="workspace"></span><svg aria-hidden="true"><use href="#i-right"/></svg></div>
+      <h1 id="title">SessionHub</h1><span id="example">示例</span>
+      <div class="actions">
+        <button id="reload" class="icon" aria-label="刷新对话" title="刷新对话" hidden><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        <button id="theme" class="icon" aria-label="切换深色模式" title="切换深色模式"><svg aria-hidden="true"><use href="#i-moon"/></svg></button>
+        <button id="info" class="icon" aria-label="会话详情" title="会话详情"><svg aria-hidden="true"><use href="#i-info"/></svg></button>
+      </div>
+    </header>
+    <div id="scroll">
+      <div class="column">
+        <button id="older" class="plain" hidden>加载更早的消息</button>
+        <div id="log" role="log" aria-label="对话内容" aria-live="polite"></div>
+      </div>
+    </div>
+    <footer class="column">
+      <div id="notice" role="alert" hidden></div>
+      <div id="unavailable" role="alert" hidden>当前会话已不在会话列表中，已暂停发送。草稿仍在，请刷新列表核对。</div>
+      <div id="queuePanel" hidden>
+        <div>
+          <p id="queueStatus" role="status"></p>
+          <p id="queuePreview" hidden></p>
+        </div>
+        <button id="enqueue" class="primary" type="button">加入队列</button>
+        <button id="stopTracking" type="button" hidden>停止跟踪</button>
+      </div>
+      <form id="connect" method="post" class="box" autocomplete="off">
+        <svg aria-hidden="true"><use href="#i-key"/></svg>
+        <input type="password" id="token" name="token" placeholder="访问令牌或邮件登录码…" aria-label="访问令牌" aria-describedby="hint notice" spellcheck="false" autocomplete="off" required>
+        <button id="reveal" class="icon" aria-label="显示令牌" title="显示令牌" type="button"><svg aria-hidden="true"><use href="#i-eye"/></svg></button>
+        <button id="login" class="primary"><span>连接本机</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+      </form>
+      <p id="hint"><span id="tokenHelp">访问令牌可在启动 SessionHub 的终端中查看</span> <button id="guide">查看指引</button></p>
+      <form id="composer" class="box" method="post" hidden>
+        <textarea id="message" name="message" aria-label="消息" aria-describedby="notice unavailable queueStatus" rows="1" autocomplete="off" placeholder="输入消息，继续对话…" required></textarea>
+        <div class="toolbar">
+          <svg aria-hidden="true"><use href="#i-terminal"/></svg><strong id="agent"></strong>
+          <span>Enter 发送，Shift + Enter 换行</span>
+          <button class="primary" id="send" aria-label="发送消息" title="发送消息" disabled><svg aria-hidden="true"><use href="#i-send"/></svg></button>
+        </div>
+      </form>
+    </footer>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialogTitle">
+    <div class="dialog-head">
+      <h2 id="dialogTitle"></h2>
+      <button id="close" class="icon" aria-label="关闭" title="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="details" hidden><dl></dl></div>
+    <div id="instructions">
+      <div id="localGuide">
+        <p>在电脑上启动 SessionHub 代理，选择要查看的助手。</p>
+        <pre>sessionhub serve</pre>
+        <p>默认连接 Codex。要读取 DSH 会话，请使用以下命令。</p>
+        <pre>sessionhub serve -agent dsh</pre>
+      </div>
+      <p id="lanGuide" hidden>请核对当前网址和代理终端显示的局域网地址。HTTP 会明文传输令牌和对话内容，请仅在可信的局域网中连接。</p>
+      <p>从运行代理的电脑终端复制 <code>SessionHub bearer token</code> 后面的令牌，粘贴到页面底部。如果已设置 <code>SESSIONHUB_TOKEN</code>，请使用自己设置的值。</p>
+      <p>如果启用了启动邮件，也可以粘贴邮件中的一次性登录码。登录码 10 分钟内可用一次，登录后有效 1 小时。刷新页面后请用终端令牌重新连接。</p>
+      <p>示例仅供预览。连接后，发送的消息会写入你选择的原会话。刷新网页或断开连接后，需要重新输入令牌。</p>
+    </div>
+  </dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

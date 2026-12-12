@@ -40,6 +40,9 @@ func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailL
 	authorization := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if serveWeb(w, r) {
+			return
+		}
 		auth := r.Header.Get("Authorization")
 		if login != nil && token != "" && r.URL.Path == "/api/v1/mail-login" {
 			login.handle(w, r, auth)
