@@ -19,6 +19,8 @@ go run ./local-proxy/cmd/sessionhub serve -project .
 5. 选中已有会话后，点右上角“会话详情”核对原生 ID 和目录。历史默认加载最近 25 轮。若还有上一页，向上滚动可点“加载更早的消息”。
 6. 按 `Enter` 发送，`Shift + Enter` 换行。**发送会写入所选会话，可能消耗模型额度。** Codex 逐段显示回复，DSH 等待完整消息。Codex 直接发送时，代理会拒绝交互式审批。需要人工审批的任务请在原客户端发起。
 
+打开 Codex 会话后，输入框左下角显示模型和推理强度。点右上角“会话详情”可查看完整标识和供应商。信息来自 Codex 当前或最近保存的会话配置，未返回的值显示为未知。新建会话要等到发送首条消息才有配置。网页只读展示，发送时沿用 Codex 设置。
+
 ### 配置可新建会话的项目
 
 常用项目可写入用户配置目录下的 `sessionhub/projects.json`。Linux 默认是 `~/.config/sessionhub/projects.json`（设置了 `XDG_CONFIG_HOME` 时以它为准），macOS 是 `~/Library/Application Support/sessionhub/projects.json`，Windows 是 `%AppData%\sessionhub\projects.json`。文件内容示例如下，请换成存在的项目目录。

@@ -540,6 +540,69 @@ test("unavailable browser storage does not block reading or switching chats", as
   await page.getByText("问题 A", { exact: true }).waitFor();
 });
 
+test("Codex reports only native model and effort, with no switches or send overrides", async t => {
+  const page = await open(t);
+  const posts = [];
+  await connect(page, "codex", route => {
+    posts.push(route.request().postDataJSON());
+    return stream(route, [
+      { ...accepted, model: "new-native-model", reasoningEffort: "high" },
+      { method: "item/completed", params: { threadId: "A", item: reply("原生设置") } }, completed,
+    ]);
+  });
+  const toolbar = page.locator(".toolbar");
+  assert.match(await toolbar.innerText(), /模型未知/);
+  assert.doesNotMatch(await toolbar.innerText(), /test/);
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: {
+    sessions: [{ ...topic("A", "codex"), model: "native-" + "x".repeat(90), reasoningEffort: "medium" }], nextCursor: null,
+  } }));
+  await button(page, "刷新会话列表").click();
+  await toolbar.getByText("Medium", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 320, height: 680 });
+  assert.match(await toolbar.innerText(), /native-x/);
+  assert.equal(await toolbar.locator("button, select, input, [role=button]").count(), 1);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 320);
+  assert.ok(await button(page, "发送消息").isVisible());
+  await button(page, "会话详情").click();
+  assert.match(await page.getByRole("dialog").innerText(), /模型[^]*native-x{90}[^]*推理强度[^]*medium/i);
+  await button(page, "关闭").click();
+  await page.locator("#message").fill("继续");
+  await page.locator("#message").press("Enter");
+  await page.getByText("原生设置", { exact: true }).waitFor();
+  assert.match(await toolbar.innerText(), /new-native-model[^]*High/);
+  assert.deepEqual(posts, [{ text: "继续" }]);
+});
+
+test("new Codex session displays confirmed model only, missing effort never guesses a default", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await page.route("**/api/v1/projects/*/sessions", route => {
+    assert.deepEqual(route.request().postDataJSON(), { text: "hi" });
+    return stream(route, [
+      { type: "session.created", sessionId: "fresh", cwd: __dirname, model: "configured-model" },
+      { type: "turn.accepted", sessionId: "fresh", model: "configured-model" },
+      { method: "item/completed", params: { threadId: "fresh", item: reply("你好") } },
+      { method: "turn/completed", params: { threadId: "fresh", turn: { status: "completed" } } },
+    ]);
+  });
+  await button(page, "新建会话").click();
+  await page.locator("#choices button").first().click();
+  const toolbar = page.locator(".toolbar");
+  assert.doesNotMatch(await toolbar.innerText(), /configured-model/);
+  await page.locator("#message").fill("hi");
+  await page.locator("#message").press("Enter");
+  await page.getByText("你好", { exact: true }).waitFor();
+  assert.match(await toolbar.innerText(), /configured-model[^]*强度未知/);
+  assert.deepEqual(await page.evaluate(() => Object.values(localStorage)), ["fresh"]);
+});
+
+test("DSH toolbar never invents a Codex model", async t => {
+  const page = await open(t);
+  await connect(page, "dsh");
+  assert.match(await page.locator(".toolbar").innerText(), /DSH/);
+  assert.doesNotMatch(await page.locator(".toolbar").innerText(), /Codex|模型|强度/);
+});
+
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
   await button(page, "浏览示例").click();

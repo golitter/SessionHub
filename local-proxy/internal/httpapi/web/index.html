@@ -130,7 +130,9 @@
         <textarea id="message" name="message" aria-label="消息" aria-describedby="notice unavailable queueStatus" rows="1" autocomplete="off" placeholder="输入消息，继续对话…" required></textarea>
         <div class="toolbar">
           <svg aria-hidden="true"><use href="#i-terminal"/></svg><strong id="agent"></strong>
-          <span>Enter 发送，Shift + Enter 换行</span>
+          <span id="model" hidden></span>
+          <span id="effort" hidden></span>
+          <span class="send-hint">Enter 发送，Shift + Enter 换行</span>
           <button class="primary" id="send" aria-label="发送消息" title="发送消息" disabled><svg aria-hidden="true"><use href="#i-send"/></svg></button>
         </div>
       </form>

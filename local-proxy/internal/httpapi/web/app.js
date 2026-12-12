@@ -163,6 +163,9 @@ $("info").onclick = () => {
   dl.replaceChildren();
   for (const [label, value] of [
     ["会话", current.title], ["助手", agentName(current)], ["工作目录", current.cwd],
+    ["模型", current.agent === "codex" && !current.projectId && (current.model || "未知")],
+    ["推理强度", current.agent === "codex" && !current.projectId && (current.reasoningEffort || "未知")],
+    ["模型供应商", current.modelProvider],
     ["创建目录", current.originalCwd], ["会话 ID", connected && !current.projectId && current.id],
     ["最近更新", current.updatedAt && new Date(current.updatedAt * 1000).toLocaleString("zh-CN")],
   ]) {
@@ -394,6 +397,14 @@ function renderHeader() {
   $("workspace").textContent = current ? folder(current) : "";
   $("workspace").title = current?.cwd || "";
   $("agent").textContent = current ? agentName(current) : "";
+  const codex = current?.agent === "codex" && !current.projectId;
+  // The provider is not a model name. Only display what this thread reports.
+  const effort = codex && current.reasoningEffort;
+  $("model").hidden = $("effort").hidden = !codex;
+  $("model").textContent = codex ? current.model || "模型未知" : "";
+  $("effort").textContent = effort ? effort[0].toUpperCase() + effort.slice(1) : codex ? "强度未知" : "";
+  $("model").title = codex ? "会话模型 · " + $("model").textContent : "";
+  $("effort").title = codex ? "推理强度 · " + $("effort").textContent : "";
   document.querySelector(".crumb").hidden = $("info").hidden = !current;
 }
 
@@ -698,6 +709,7 @@ $("composer").onsubmit = async e => {
       current = {
         id: event.sessionId, title: text.trim().split("\n")[0].slice(0, 80),
         cwd: event.cwd, agent: current.agent, updatedAt: Math.floor(Date.now() / 1000),
+        model: event.model, reasoningEffort: event.reasoningEffort,
       };
       if (current.agent === "dsh" && event.requestId) {
         data.requestId = event.requestId;
@@ -710,6 +722,11 @@ $("composer").onsubmit = async e => {
       renderHeader();
       renderProjects();
       return current;
+    }, event => {
+      if (sending !== task || current.agent !== "codex" || !event.model) return;
+      current.model = event.model;
+      current.reasoningEffort = event.reasoningEffort;
+      renderHeader();
     });
     if (sending !== task) return;
     const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;

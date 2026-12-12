@@ -155,7 +155,7 @@ export function historyRows(session, turns) {
 
 // Network chunks can split a JSON line or a UTF-8 character. A completed
 // Codex item replaces its deltas. DSH emits only completed items.
-export async function readReply(response, session, update, onCreated) {
+export async function readReply(response, session, update, onCreated, onAccepted) {
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "", partial = "", final = "", terminal;
   for (;;) {
@@ -185,6 +185,7 @@ export async function readReply(response, session, update, onCreated) {
       if ((event.sessionId && event.sessionId !== session.id) || (params.threadId && params.threadId !== session.id)) {
         throw new Error("收到其他会话的回复，已停止读取");
       }
+      if (event.type === "turn.accepted") onAccepted(event);
       // Drain the body after the terminal event so the request can finish.
       if (event.type === "turn.error" || event.method === "turn/completed") terminal = event;
       if (event.method === "item/agentMessage/delta") {

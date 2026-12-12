@@ -148,7 +148,11 @@ footer { padding: 12px 0 max(20px,env(safe-area-inset-bottom)); flex: none }
 .box:focus-within, .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #6454ef14 }
 textarea { font-size: 15px; display: block; resize: none; field-sizing: content; min-height: 40px; max-height: min(22dvh, 170px); padding: 3px 6px; width: 100% }
 .toolbar { display: flex; align-items: center; gap: 6px; color: var(--second); padding-left: 6px; font-size: 13px }
-.toolbar span { margin: 0 8px 0 auto; font-size: 12px; color: var(--muted) }
+.toolbar .send-hint { flex: none; margin: 0 8px 0 auto; font-size: 12px; color: var(--muted); white-space: nowrap }
+#model, #effort { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted) }
+#model::before, #effort::before { content: "·"; margin-right: 6px; color: var(--faint) }
+#effort { flex: none; max-width: 27% }
+#agent, #send { flex: none }
 #send { width: 36px; min-height: 36px; padding: 0 }
 #loginNotice, #notice, #unavailable { padding: 10px 14px; border-radius: 10px; color: var(--error); background: var(--warning); font-size: 13px; margin-bottom: 10px; max-height: 15dvh; overflow: auto; overflow-wrap: anywhere }
 #queuePanel { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding: 10px 12px; color: var(--second); background: var(--tint); font-size: 13px; border-radius: 12px }
@@ -196,6 +200,10 @@ dd { margin-top: 2px; user-select: all }
   .crumb { display: none }
   header { padding: 0 18px }
 }
+@media (min-width: 801px) and (max-width: 1130px) {
+  .toolbar .send-hint { display: none }
+  #send { margin-left: auto }
+}
 @media (max-width: 800px) {
   aside { display: none; width: min(324px, 87vw); position: fixed; inset: 0 auto 0 0; z-index: 3; padding: env(safe-area-inset-top) 0 0 env(safe-area-inset-left) }
   .drawer #quickNew, .drawer .skip { display: none }
@@ -206,7 +214,7 @@ dd { margin-top: 2px; user-select: all }
   .crumb, .search kbd { display: none }
   .column { width: min(710px,100% - 36px) }
   .brand { height: 66px }
-  .toolbar span { display: none }
+  .toolbar .send-hint { display: none }
   #send { margin-left: auto }
   textarea, input, .search input { font-size: 16px }
   .icon { width: 36px; height: 36px }
