@@ -67,6 +67,7 @@ export function setupLogin({ enter, lock, clear, preview }) {
     if (active) return;
     const task = new AbortController();
     active = task;
+    const deadline = Date.now() + 60000;
     const timer = setTimeout(() => task.abort(), 60000);
     let retry = mode === "logout" ? "logout" : "restore";
     show({ status: mode === "logout" ? "正在退出…" : "正在连接代理…" });
@@ -94,7 +95,7 @@ export function setupLogin({ enter, lock, clear, preview }) {
         conceal();
       }
       retry = "load";
-      await enter(task.signal);
+      await enter(task.signal, deadline);
       if (active === task) document.body.classList.remove("locked");
     } catch (error) {
       if (active !== task) return;

@@ -35,18 +35,22 @@ export function transcript(log, scroll) {
       append(session, turns);
     },
     submitted(id, nodes) {
-      // Never drop a completed local answer if the next read still sees
-      // the previous on-disk snapshot.
-      // Keep the previous history anchor. Another client may have added
-      // turns between the last read and this submission.
+      // A DSH retry can replay a turn we already saw in progress. Replace
+      // that provisional rendering and wait for the same ID to finish.
+      if (id && latest?.id === id) {
+        for (const node of latest.nodes) node.remove();
+        latest = { id, nodes, replay: true };
+        return;
+      }
+      // Keep the history anchor in case another client also added turns.
       local.push({ id, nodes });
     },
     get running() { return !!latest?.running; },
     async refresh(session, readPage, setCursor) {
       let page = await readPage("?limit=3");
       const turns = [...page.turns];
-      if (!turns.length) return false;
       const anchor = latest?.id || local[0]?.id;
+      if (!turns.length && !anchor) return false;
       const seen = new Set();
       let overlap = anchor ? turns.findIndex(t => t.id === anchor) : turns.length;
       // A tab may have been hidden through many turns. Bridge the gap before
@@ -57,7 +61,17 @@ export function transcript(log, scroll) {
         turns.push(...page.turns);
         overlap = turns.findIndex(t => t.id === anchor);
       }
-      if (overlap < 0) return false;
+      if (overlap < 0) {
+        // A native rollback can remove the anchor. Only replace the view
+        // after reaching the end, never while a local reply awaits writeback.
+        if (page.nextCursor || local.length || latest?.replay) return false;
+        const pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+        setCursor(null);
+        this.reset(session, turns);
+        if (pinned) scroll.scrollTop = scroll.scrollHeight;
+        return true;
+      }
+      if (latest?.replay && turns[overlap].status !== "completed") return false;
       if (!latest) {
         setCursor(page.nextCursor);
         overlap = turns.length;

@@ -19,14 +19,16 @@ export function forgetSessions() {
   }
 }
 
-export async function restoreSession(first, loadPage) {
+export async function restoreSession(first, loadPage, preferred) {
   const agent = first.sessions[0]?.agent;
   if (!agent) return first;
-  let id;
-  try {
-    id = localStorage.getItem(key(agent));
-  } catch {
-    return first;
+  let id = preferred;
+  if (!id) {
+    try {
+      id = localStorage.getItem(key(agent));
+    } catch {
+      return first;
+    }
   }
   if (!id) return first;
 
@@ -42,6 +44,7 @@ export async function restoreSession(first, loadPage) {
     nextCursor = page.nextCursor;
   }
   const selected = items.get(id);
+  if (!selected && preferred && !nextCursor) return { sessions: [...items.values()], nextCursor };
   if (selected?.agent !== agent) return first;
   return { sessions: [...items.values()], nextCursor, selected };
 }

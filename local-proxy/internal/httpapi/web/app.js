@@ -10,7 +10,7 @@ const search = $("search"), log = $("log"), scroll = $("scroll"), message = $("m
 const folded = new Set(), drafts = new Map(), queued = new Map();
 let connected = false, configured = [], sessions = [], current, nextList, nextHistory;
 let listing, reading, sending, queueTimer;
-let missingSession = false;
+let missingSession = false, listedCount = 0;
 const timeline = transcript(log, scroll);
 const sync = foregroundSync({
   enabled: () => connected && !reading && !listing && !sending && !queued.has(current?.id),
@@ -229,18 +229,51 @@ function readDeadline(task, until = Infinity) {
   }, Math.min(60000, until - Date.now()));
 }
 
-async function enter(signal) {
+// Optional list reads must leave time for the rest of login or sync.
+// A foreground action cancels both the parent and the optional request.
+async function withReadBudget(parent, ms, read) {
+  parent.throwIfAborted();
+  const task = new AbortController();
+  const abort = () => task.abort(parent.reason);
+  parent.addEventListener("abort", abort);
+  const timer = setTimeout(() => task.abort(), ms);
+  try {
+    const result = await read(task.signal);
+    task.signal.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    parent.removeEventListener("abort", abort);
+  }
+}
+
+async function enter(signal, deadline) {
   const [catalog, first] = await Promise.all([
     request("/projects", signal),
     request("/sessions", signal),
   ]);
-  const page = current ? first : await restoreSession(first, cursor =>
-    request("/sessions?" + new URLSearchParams({ cursor, limit: 100 }), signal));
+  signal.throwIfAborted();
+  const agent = first.sessions[0]?.agent || catalog.projects[0]?.agent;
+  if (current && agent && current.agent !== agent) clear();
+  const budget = Math.min(12000, deadline - Date.now() - 1000);
+  let page = first;
+  if (!current?.projectId) {
+    try {
+      page = await withReadBudget(signal, budget, optional => restoreSession(first, cursor =>
+        request("/sessions?" + new URLSearchParams({ cursor, limit: 100 }), optional), current?.id));
+    } catch (error) {
+      if (signal.aborted || error.status === 401) throw error;
+      // A broken or slow cursor must not block the whole workspace.
+      page = { ...first, restoreFailed: true };
+    }
+  }
   signal.throwIfAborted();
   lastListRead = Date.now();
   configured = catalog.projects;
   sessions = page.sessions;
+  listedCount = sessions.length;
   nextList = page.nextCursor;
+  alertIn($("listError"), page.restoreFailed ? "暂时无法定位上次会话，请稍后刷新页面或从列表选择。" : "");
   connected = true;
   search.value = "";
   folded.clear();
@@ -254,27 +287,27 @@ async function enter(signal) {
   } else if (previous && !selected) {
     select(previous, !!previous.projectId || !nextList);
   } else {
-    select(selected || page.selected || sessions[0]);
+    select(selected || page.selected || sessions[0], false, !page.restoreFailed);
     if (page.selected) requestAnimationFrame(() => {
       $("projects").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
     });
   }
 }
 
-// A partial first page cannot prove that a previously loaded chat vanished.
-// Keep older pages until an explicit refresh, and preserve their cursor when
-// the new first page overlaps them.
+// Keep older rows visible across a passive refresh. Only items before
+// listedCount are confirmed in the current pagination order. Moving a
+// single chat can otherwise cause an old cursor to skip an entire page.
 function applyList(page, cursor, passive = false) {
-  const items = new Map((cursor ? sessions : []).map(s => [s.id, s]));
+  const sameStart = passive && page.nextCursor && page.sessions.length <= listedCount &&
+    page.sessions.every((s, i) => s.id === sessions[i]?.id);
+  const extend = cursor || (sameStart && listedCount > page.sessions.length && nextList);
+  const items = new Map((extend ? sessions.slice(0, listedCount) : []).map(s => [s.id, s]));
   for (const s of page.sessions) items.set(s.id, s);
+  listedCount = items.size;
   const listed = items.get(current?.id);
-  let next = page.nextCursor;
-  if (passive && next) {
-    const overlap = sessions.some(s => items.has(s.id));
-    if (overlap && sessions.length > items.size && nextList) next = nextList;
-    for (const s of sessions) {
-      if (!items.has(s.id)) items.set(s.id, s);
-    }
+  const next = passive && extend ? nextList : page.nextCursor;
+  if ((cursor || passive) && next) {
+    for (const s of sessions) if (!items.has(s.id)) items.set(s.id, s);
   }
   const entries = [...items.values()];
   const rerender = !passive || JSON.stringify(entries) !== JSON.stringify(sessions) || next !== nextList;
@@ -306,7 +339,8 @@ async function refreshVisible(signal, immediate) {
     return page;
   };
   const refreshList = async () => {
-    const page = await read("/sessions");
+    const page = await withReadBudget(signal, 8000, child => request("/sessions", child));
+    signal.throwIfAborted();
     lastListRead = Date.now();
     applyList(page, null, true);
     signal.throwIfAborted();
@@ -314,16 +348,27 @@ async function refreshVisible(signal, immediate) {
   const listDue = immediate || Date.now() - lastListRead >= 24000;
   // Refresh the listing independently of history. A removed thread can
   // return a permanent history error, but must still be marked unavailable.
-  if (listDue) await refreshList();
+  let listFailure;
+  if (listDue) {
+    try {
+      await refreshList();
+    } catch (error) {
+      signal.throwIfAborted();
+      listFailure = error;
+    }
+  }
   if (selected && !selected.projectId && !missingSession && !message.disabled) {
     const path = "/sessions/" + encodeURIComponent(selected.id) + "/history";
     const changed = await timeline.refresh(selected, async query => {
       const page = await read(path + query + "&view=messages");
       if (page.sessionId !== selected.id) throw new Error("会话不匹配");
+      reconcileDraft(page.turns);
       return page;
     }, setHistoryCursor);
+    if (changed && !log.childElementCount) log.append(el("p", "", "暂无文字消息"));
     if (changed && !listDue) await refreshList();
   }
+  if (listFailure) throw listFailure;
 }
 
 async function loadList(cursor) {
@@ -465,14 +510,14 @@ function renderHeader() {
   document.querySelector(".crumb").hidden = $("info").hidden = !current;
 }
 
-function select(session, missing = false) {
+function select(session, missing = false, remember = true) {
   if (sending) return alertIn($("notice"), "正在回复，完成后可切换会话");
   clearTimeout(queueTimer);
   sync.stop();
   reading?.abort();
   reading = null;
   current = session;
-  if (connected && !missing) rememberSession(session);
+  if (connected && !missing && remember) rememberSession(session);
   missingSession = missing;
   nextHistory = null;
   alertIn($("notice"));
@@ -516,6 +561,7 @@ function reconcileDraft(turns) {
     if (!turn.status || turn.status === "inProgress") return;
     // Match the adapter, which only counts text after this specific prompt.
     const answered = turn.items.slice(index + 1).some(it => it.type === "agentMessage" && it.text);
+    if (turn.status === "completed" && answered) alertIn($("notice"));
     if (turn.status === "completed" && answered && message.value === retry.text) {
       message.value = "";
       drafts.delete(current.id);
@@ -523,6 +569,7 @@ function reconcileDraft(turns) {
       drafts.set(current.id, { text: message.value });
       if (turn.status === "completed" && !answered) alertIn($("notice"), noReply);
     }
+    updateSend();
     return;
   }
 }
@@ -784,6 +831,7 @@ $("composer").onsubmit = async e => {
       }
       drafts.set(current.id, draft);
       sessions.unshift(current);
+      listedCount++;
       rememberSession(current);
       $("reload").hidden = false;
       renderHeader();

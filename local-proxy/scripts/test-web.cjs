@@ -840,6 +840,220 @@ test("live sync keeps a local answer during writeback and fills intervening desk
   ]);
 });
 
+test("automatic DSH history reconciles only the completed request and preserves edits", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  const sent = [];
+  await connect(page, "dsh", route => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    return stream(route, [{ type: "turn.accepted", sessionId: "A", requestId: body.requestId }]);
+  });
+  const turns = [{ id: "t1", status: "completed", items: [user("问题 A"), reply("回复 A <b>原文</b>")] }];
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns } }));
+  const input = page.locator("#message");
+  for (const [i, edit] of ["", "正在写下一条"].entries()) {
+    await input.fill("重复原文");
+    await input.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
+    if (edit) await input.fill(edit);
+    const answer = "已确认 " + i;
+    turns.unshift({ id: "dsh-" + i, status: "completed", items: [
+      { ...user("重复原文"), requestId: sent[i].requestId }, reply(answer),
+    ] });
+    await page.clock.fastForward(9000);
+    await page.getByText(answer, { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), edit);
+    assert.ok(await page.locator("#notice").isHidden());
+  }
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0].requestId, sent[1].requestId);
+});
+
+test("replaying a DSH turn shown as running does not strand later turns", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  const sent = [];
+  await connect(page, "dsh", route => {
+    const { requestId } = route.request().postDataJSON();
+    sent.push(requestId);
+    const events = [{ type: "turn.accepted", requestId, sessionId: "A" }];
+    if (sent.length > 1) events.push(
+      { method: "item/completed", params: { threadId: "A", item: reply("重放回复") } },
+      { method: "turn/completed", params: { threadId: "A", turn: { id: "dsh-2", status: "completed" } } },
+    );
+    return stream(route, events);
+  });
+  const input = page.locator("#message");
+  await input.fill("断线提问");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
+  const current = { id: "dsh-2", status: "inProgress", items: [{ ...user("断线提问"), requestId: sent[0] }] };
+  const turns = [current, { id: "t1", status: "completed", items: [user("问题 A"), reply("回复 A <b>原文</b>")] }];
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns } }));
+  await page.clock.fastForward(9000);
+  await page.getByText("本轮尚未结束").waitFor();
+  await input.press("Enter");
+  await page.getByText("重放回复").waitFor();
+  assert.equal(sent[0], sent[1]);
+  current.status = "completed";
+  current.items.push(reply("重放回复"));
+  turns.unshift({ id: "dsh-3", status: "completed", items: [reply("下一轮桌面回答")] });
+  await page.clock.fastForward(9000);
+  await page.getByText("下一轮桌面回答").waitFor();
+  assert.equal(await page.getByText("重放回复", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("断线提问", { exact: true }).count(), 1);
+});
+
+test("an unavailable session list does not block automatic history updates", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  await page.route("**/api/v1/sessions", route => route.fulfill({ status: 502, json: { error: "list unavailable" } }));
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns: [
+    { id: "t2", status: "completed", items: [reply("列表失败仍然同步")] },
+    { id: "t1", status: "completed", items: [user("问题 A"), reply("回复 A <b>原文</b>")] },
+  ] } }));
+  await page.clock.fastForward(26000);
+  await page.getByText("列表失败仍然同步").waitFor();
+  await page.getByText("同步重试中").waitFor();
+  assert.ok(await page.locator("#message").isEnabled());
+});
+
+test("a failed later page cannot trap login or erase the saved selection", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await button(page, "加载更多会话").click();
+  await page.getByRole("button", { name: /测试会话 B/ }).click();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+  await page.route("**/api/v1/sessions?*", route => route.fulfill({ status: 502, json: { error: "page failed" } }), { times: 1 });
+  await page.reload();
+  await page.getByText("问题 A", { exact: true }).waitFor();
+  await page.getByText(/无法定位上次会话/).waitFor();
+  assert.deepEqual(await page.evaluate(() => Object.values(localStorage)), ["B"]);
+  await page.reload();
+  await page.getByText("问题 B", { exact: true }).waitFor();
+});
+
+test("reauthentication never carries unsent input to a different assistant on the same port", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await page.locator("#message").fill("上一代理的临时输入");
+  await page.route("**/api/v1/sessions", route => route.fulfill({ status: 401, json: {} }), { times: 1 });
+  await button(page, "刷新会话列表").click();
+  await button(page, "连接本机").waitFor();
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: { sessions: [topic("A", "dsh")] } }));
+  await login(page);
+  await page.locator("#agent").getByText("DSH", { exact: true }).waitFor();
+  assert.equal(await page.locator("#message").inputValue(), "");
+});
+
+test("when the list order changes live paging must fill gaps before a previously loaded cursor", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  let ids = ["A", "B", "C", "D", "E"];
+  await page.route("**/api/v1/sessions*", route => {
+    const after = new URL(route.request().url()).searchParams.get("cursor");
+    const offset = after ? ids.indexOf(after) + 1 : 0;
+    const rows = ids.slice(offset, offset + 2);
+    return route.fulfill({ json: {
+      sessions: rows.map(id => topic(id, "dsh")), nextCursor: offset + 2 < ids.length ? rows.at(-1) : null,
+    } });
+  });
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns: [] } }));
+  await login(page);
+  await page.getByText("暂无文字消息").waitFor();
+  await button(page, "加载更多会话").click();
+  await page.getByText("测试会话 D", { exact: true }).waitFor();
+  ids = ["X", "C", "Y", "Z", "A", "B", "D", "E"];
+  await page.clock.fastForward(26000);
+  await page.getByText("测试会话 X", { exact: true }).waitFor();
+  const more = button(page, "加载更多会话");
+  for (let i = 0; i < 4 && await more.isVisible(); i++) {
+    await more.click();
+    await page.waitForFunction(() => !document.querySelector("#moreSessions").disabled);
+  }
+  assert.deepEqual(await page.locator("#projects .row span").allTextContents(), ids.map(id => "测试会话 " + id));
+  assert.ok(await more.isHidden());
+});
+
+test("a desktop rollback cannot permanently freeze the visible conversation", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  await page.route("**/A/history*", route => route.fulfill({ json: {
+    sessionId: "A", turns: [{ id: "other", status: "completed", items: [user("回退后的新消息")] }], nextCursor: null,
+  } }));
+  await page.locator("#message").fill("继续编辑");
+  await page.clock.fastForward(9000);
+  await page.getByText("回退后的新消息", { exact: true }).waitFor();
+  assert.equal(await page.getByText("问题 A", { exact: true }).count(), 0);
+  assert.equal(await page.locator("#message").inputValue(), "继续编辑");
+});
+
+test("a stalled passive list read leaves time for healthy history", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  await page.route("**/api/v1/sessions", () => {});
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns: [
+    { id: "t2", status: "completed", items: [reply("后台列表超时后继续同步")] },
+    { id: "t1", status: "completed", items: [user("问题 A")] },
+  ] } }));
+  const started = page.waitForRequest("**/api/v1/sessions");
+  await page.clock.fastForward(26000);
+  await started;
+  await page.clock.fastForward(12000);
+  await page.getByText("后台列表超时后继续同步").waitFor({ timeout: 1800 });
+  assert.ok(await page.locator("#message").isEditable());
+});
+
+test("a stalled optional restore page cannot block opening the first page", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await page.evaluate(() => localStorage.setItem("sessionhub.last.codex", "old"));
+  await page.route("**/api/v1/sessions", r => r.fulfill({ json: { sessions: [topic("A", "codex")], nextCursor: "later" } }));
+  await page.route("**/api/v1/sessions?*", () => {});
+  await page.route("**/A/history*", r => r.fulfill({ json: { sessionId: "A", turns: [] } }));
+  const started = page.waitForRequest("**/api/v1/sessions?*");
+  await login(page);
+  await started;
+  await page.clock.fastForward(16000);
+  await page.getByText("暂无文字消息").waitFor({ timeout: 1800 });
+  assert.deepEqual(await page.evaluate(() => Object.values(localStorage)), ["old"]);
+  assert.ok(await page.locator("#message").isEditable());
+});
+
+test("after reauthentication a complete multi-page list can disallow writes to a missing chat", async t => {
+  const page = await open(t);
+  await connect(page, "codex");
+  await page.locator("#message").fill("留在原会话");
+  await page.route("**/api/v1/sessions", r => r.fulfill({ status: 401, json: {} }), { times: 1 });
+  await button(page, "刷新会话列表").click();
+  await button(page, "连接本机").waitFor();
+  await page.route("**/api/v1/sessions*", route => {
+    const more = new URL(route.request().url()).searchParams.has("cursor");
+    return route.fulfill({ json: { sessions: [topic(more ? "C" : "B", "codex")], nextCursor: more ? null : "later" } });
+  });
+  await login(page);
+  await page.getByText("问题 A", { exact: true }).waitFor();
+  assert.equal(await page.locator("#message").inputValue(), "留在原会话");
+  assert.ok(await page.locator("#send").isDisabled());
+  assert.ok(await page.locator("#unavailable").isVisible());
+  assert.ok(await button(page, "加载更多会话").isHidden());
+});
+
+test("a complete rollback to empty clears history and its old cursor", async t => {
+  const page = await open(t);
+  await page.clock.install();
+  await connect(page, "codex");
+  await page.route("**/A/history*", route => route.fulfill({ json: { sessionId: "A", turns: [], nextCursor: null } }));
+  await page.clock.fastForward(9000);
+  await page.getByText("暂无文字消息").waitFor({ timeout: 1800 });
+  assert.ok(await page.locator("#older").isHidden());
+  assert.equal(await page.getByText("问题 A", { exact: true }).count(), 0);
+});
+
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
   await button(page, "浏览示例").click();
