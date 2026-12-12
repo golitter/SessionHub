@@ -1,3 +1,5 @@
+import { format } from "./markdown.js";
+
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -72,25 +74,6 @@ function snippet(language, source) {
   return box;
 }
 
-// Only render code fences, inline code and bold. All transcript content
-// remains text, including HTML, command output and file paths.
-function format(node, text) {
-  node.replaceChildren();
-  let start = 0;
-  for (const match of text.matchAll(/^```([\w.+#-]*)[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\r?$|`([^`\n]+)`|\*\*([^*\n]+)\*\*/gm)) {
-    const [raw, language, source, code, bold] = match;
-    let leading = text.slice(start, match.index);
-    start = match.index + raw.length;
-    if (source != null) {
-      node.append(leading.trimEnd(), snippet(language, source));
-      while (/[\r\n]/.test(text[start] || "")) start++;
-    } else {
-      node.append(leading, code ? el("code", null, code) : el("strong", null, bold));
-    }
-  }
-  node.append(text.slice(start));
-}
-
 export function agentName(session) {
   return session.agent === "dsh" ? "DSH" : "Codex";
 }
@@ -115,7 +98,7 @@ export function assistant(session, text) {
   row.append(avatar, body);
   function finish(answer) {
     content.className = "content";
-    format(content, answer || "本轮没有文字回复");
+    format(content, answer || "本轮没有文字回复", snippet);
     if (answer) body.append(copyButton(answer));
   }
   if (text != null) finish(text);

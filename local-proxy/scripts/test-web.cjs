@@ -744,6 +744,74 @@ test("a missing thread can be removed from the list even when its history stops 
   assert.equal(await page.locator("#message").inputValue(), "不要发错");
 });
 
+test("Markdown keeps tables scrollable, raw HTML inert and code fences copyable", async t => {
+  const page = await open(t, 375, true);
+  const source = "echo '<b>hello</b>' | grep '**literal**'\n## 原样保留";
+  const answer = [
+    "## 实验与结果", "", "| 方案 | 平均值 | 标准差 | 校准 | 备注 |",
+    "| --- | ---: | :---: | :--- | --- |",
+    "| x\\|y | 123.4 | 0.5 | **是** | `a|b` |", "",
+    "> <img src=/never> [说明](https://example.invalid/)", "",
+    "1. 步骤一", "2. 步骤二", "", "- 子项", "", "```sh", source, "```",
+  ].join("\n");
+  await connect(page, "codex", route => stream(route, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply(answer) } }, completed,
+  ]));
+  await page.locator("#message").fill("检查 Markdown");
+  await button(page, "发送消息").click();
+  const body = page.locator("#log .answer .content").last();
+  await body.getByRole("heading", { name: "实验与结果" }).waitFor();
+  assert.deepEqual(await body.locator("td").allTextContents(), ["x|y", "123.4", "0.5", "是", "a|b"]);
+  assert.equal(await body.locator("td code").textContent(), "a|b");
+  assert.equal(await body.locator("td strong").textContent(), "是");
+  assert.equal(await body.locator("td").nth(1).evaluate(e => getComputedStyle(e).textAlign), "right");
+  assert.match(await body.locator("blockquote").innerText(), /<img src=\/never> \[说明\]/);
+  assert.equal(await body.locator("img, a, b").count(), 0);
+  assert.deepEqual(await body.locator("li").allTextContents(), ["步骤一", "步骤二", "子项"]);
+  assert.ok(await body.locator("table").evaluate(table => table.parentElement.scrollWidth > table.parentElement.clientWidth));
+  assert.ok(await page.locator("#scroll").evaluate(el => el.scrollWidth === el.clientWidth));
+  assert.equal(await body.locator("pre").textContent(), source);
+  await page.evaluate(() => {
+    document.execCommand = () => { window.copied = document.activeElement.value; return true; };
+  });
+  await button(page, "复制代码").click();
+  assert.equal(await page.evaluate(() => window.copied), source);
+  await button(page, "复制回复").last().click();
+  assert.equal(await page.evaluate(() => window.copied), answer);
+});
+
+test("Markdown renders local MathML but preserves currency, code, unsupported input and the original reply", async t => {
+  const page = await open(t, 375, true);
+  const answer = [
+    "价格 $10.99、$12，各加 $1 或 $2。行内 $x^2$ 和 \\(a+b\\)。",
+    "", "$$", "\\frac{a}{b}+\\sqrt{c}", "$$", "", "\\[y=\\sum_{i=1}^{n} i\\]", "",
+    "`$x^3$`", "```tex", "$notMath$", "```", "",
+    "$\\doesnotexist{q}$ 与 $\\href{https://example.invalid/}{x}$",
+  ].join("\n");
+  await connect(page, "codex", route => stream(route, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply(answer) } }, completed,
+  ]));
+  await page.locator("#message").fill("检查公式");
+  await button(page, "发送消息").click();
+  const body = page.locator("#log .answer .content").last();
+  await body.locator("pre").waitFor();
+  assert.equal(await body.locator("math").count(), 4);
+  assert.equal(await body.locator("math msup").count(), 1);
+  assert.equal(await body.locator('math[display="block"]').count(), 2);
+  assert.equal(await body.locator("math mfrac").count(), 1);
+  assert.equal(await body.locator("math msqrt").count(), 1);
+  assert.equal(await body.locator("a, img, [style]").count(), 0);
+  assert.equal(await body.locator("code").textContent(), "$x^3$");
+  assert.equal(await body.locator("pre").textContent(), "$notMath$");
+  assert.ok((await body.textContent()).includes("价格 $10.99、$12，各加 $1 或 $2。"));
+  assert.ok((await body.textContent()).includes("$\\doesnotexist{q}$ 与 $\\href{https://example.invalid/}{x}$"));
+  await page.evaluate(() => {
+    document.execCommand = () => { window.copied = document.activeElement.value; return true; };
+  });
+  await button(page, "复制回复").last().click();
+  assert.equal(await page.evaluate(() => window.copied), answer);
+});
+
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
   await button(page, "浏览示例").click();

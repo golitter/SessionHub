@@ -8,7 +8,7 @@ import (
 
 // Only these static files are public. Session and project data require login.
 //
-//go:embed web/index.html web/*.js web/app.css web/logo.svg
+//go:embed web/index.html web/*.js web/app.css web/markdown.css web/logo.svg
 var web embed.FS
 
 func serveWeb(w http.ResponseWriter, r *http.Request) bool {

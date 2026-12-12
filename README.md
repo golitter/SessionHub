@@ -21,6 +21,8 @@ go run ./local-proxy/cmd/sessionhub serve -project .
 
 打开 Codex 会话后，输入框左下角显示模型和推理强度。点右上角“会话详情”可查看完整标识和供应商。信息来自 Codex 当前或最近保存的会话配置，未返回的值显示为未知。新建会话要等到发送首条消息才有配置。网页只读展示，发送时沿用 Codex 设置。
 
+助手回复支持常用 Markdown 标题、加粗、列表、引用、表格、行内代码和代码块。宽表格可横向滚动。公式使用随代理打包的 [Temml](local-proxy/internal/httpapi/web/temml.min.js) 在本机生成 MathML，支持 `$…$`、`$$…$$`、`\(…\)` 和 `\[…\]`。外链和 HTML 保留原文，不加载外部图片。超长或无法识别的内容会退回文本显示。点“复制回复”可复制原始 Markdown。
+
 ### 配置可新建会话的项目
 
 常用项目可写入用户配置目录下的 `sessionhub/projects.json`。Linux 默认是 `~/.config/sessionhub/projects.json`（设置了 `XDG_CONFIG_HOME` 时以它为准），macOS 是 `~/Library/Application Support/sessionhub/projects.json`，Windows 是 `%AppData%\sessionhub\projects.json`。文件内容示例如下，请换成存在的项目目录。
