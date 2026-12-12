@@ -2,7 +2,7 @@
 
 在浏览器中选择一个已配置的项目，开始新的 Codex 或 DSH 会话。也可以打开本机已有的会话，读完历史后接着聊。回复会写回原会话。
 
-**项目处于原型阶段。** 通过网页、命令行或 HTTP 接口查看和续聊已有的 Codex 会话，也可以试用 [DSH（DeepSeek Harness）接入](#试用本地-dsh-代理)。网页默认仅限本机，可按需开启[局域网访问](#在可信局域网中访问)。[React 前端](web/)与 [Go 本机代理](local-proxy/)位于同级目录。统一管理多台代理的后端、Claude Code 和自动路由仍在[规划中](docs/TODOs.md)。
+**项目处于原型阶段。** 通过网页、命令行或 HTTP 接口查看和续聊已有的 Codex 会话，也可以试用 [DSH（DeepSeek Harness）接入](#试用本地-dsh-代理)。网页默认仅限本机，可按需开启[局域网访问](#在可信局域网中访问)。[React 前端](web/)、[Go 本机代理](local-proxy/)和[统一后端](server/)各自独立。可以[从一个网页连接多台代理](#从一个网页连接多台代理)。Claude Code 和自动路由仍在[规划中](docs/TODOs.md)。
 
 ## 在浏览器中续聊
 
@@ -52,9 +52,9 @@ go run ./local-proxy/cmd/sessionhub serve -project . -project ./local-proxy
 
 ### 保持登录和草稿
 
-在同一浏览器打开同一地址，刷新、开新标签或关闭后重开都能恢复有效登录。主令牌登录有效 **7 天**，邮件登录有效 **1 小时**。网页用 HttpOnly Cookie 保存独立的登录凭据，主令牌不会写入浏览器本地存储或网址。换设备、换地址或端口、清除 Cookie、登录到期或代理重启后需要重新登录。首次加载列表失败时可点“重试加载”。
+在同一浏览器打开同一地址，刷新、开新标签或关闭后重开都能恢复有效登录。主令牌登录有效 **7 天**，邮件登录有效 **1 小时**。网页用 HttpOnly Cookie 保存独立的登录凭据，主令牌不会写入浏览器本地存储或网址。换设备、换地址或端口、清除 Cookie、登录到期或提供网页的服务重启后需要重新登录。首次加载列表失败时可点“重试加载”。
 
-网页按当前网址和助手在浏览器本地只记住最近打开的原生会话 ID。刷新或重开后，登录成功会自动在列表中找回该会话，包括在后续分页中的会话。如果会话已不可见或浏览器禁用了本地存储，Codex 打开首页第一条，DSH 优先打开[有内容且无需升级的普通会话](#试用本地-dsh-代理)。若查找过程中后续分页超时或出错，网页先显示首页并提示，仍保留之前的会话 ID 供下次恢复。选择项目但未发送首条消息时，不改变上一次的记录。主动断开会清除记住的 ID。
+同一网址下，直连网页按助手记住最近打开的原生会话 ID，统一后端网页只记住最近打开的一个全局会话 ID。刷新或重开后，登录成功会自动在列表中找回该会话，包括在后续分页中的会话。如果会话已不可见或浏览器禁用了本地存储，Codex 打开首页第一条，DSH 优先打开[有内容且无需升级的普通会话](#试用本地-dsh-代理)。统一网页遇到部分来源离线时，临时显示的会话不会覆盖之前的位置。若查找过程中后续分页超时或出错，网页先显示首页并提示，仍保留之前的会话 ID 供下次恢复。选择项目但未发送首条消息时，不改变上一次的记录。主动断开会清除记住的 ID。
 
 同一页面内切换会话会保留各自的草稿。直接发送或等待入队回执时，需等操作结束才能切换。点“刷新会话列表”会重新加载第一页。若加载到末页仍找不到当前会话，网页会暂停发送和排队，保留当前对话与草稿。
 
@@ -100,6 +100,55 @@ go run ./local-proxy/cmd/sessionhub serve -project . \
 排队需要支持 `thread/queue/add` 实验接口的 Codex，已用 Linux 上的 Codex CLI `0.177.3` 验证。网页最多等 30 秒接收入队回执。入队成功后可以写下一条草稿，跟踪结束前不能向该会话再发送消息。回执丢失或超时时，网页保留原文并核对历史，不会自动补发。即使下一条草稿和排队原文完全一样，迟到的回执也不会清除重新输入的文字。
 
 从点击“加入队列”起，网页最多跟踪两分钟，先查最近 3 轮的消息 ID 和原文。如果新增轮次超过一页，网页还会沿分页补齐到之前读过的位置。切到其他会话或将网页放到后台会暂停自动检查，计时仍会继续。登录失效时自动检查会停止，重新登录后请手动核对。到期后若仍未确认，先在原客户端核对，或点“刷新对话”并按需加载更早的消息。点“停止跟踪”可解除当前页面的等待。**停止跟踪、刷新页面和关闭网页都不会撤回已入队的消息。**
+
+## 从一个网页连接多台代理
+
+需要同时查看 Codex 和 DSH，或在几台电脑间切换时，运行一个 `sessionhub-server`，再让各本机代理主动连接它。只用一台代理时可以继续运行原来的 `sessionhub serve`。统一后端的一个网页登录令牌可访问所有配置的来源，适合个人使用。
+
+下面用同一台机器的两个进程验证。先在仓库根目录[构建网页](#在浏览器中续聊)，再用三个独立终端运行。示例使用 Bash 和 OpenSSL。先在终端一创建自己的配置目录和文件。若目录已存在，换一个新目录，避免覆盖已有配置。
+
+```sh
+mkdir -m 700 "$HOME/sessionhub-demo" && cat > "$HOME/sessionhub-demo/proxies.json" <<'JSON'
+{
+  "proxies": [
+    {"proxyId":"office","name":"办公机","agent":"codex","tokenEnv":"OFFICE_CODEX"},
+    {"proxyId":"office","name":"办公机","agent":"dsh","tokenEnv":"OFFICE_DSH"}
+  ]
+}
+JSON
+```
+
+用 `openssl rand -hex 32` 分别生成三个不同的随机值，保存到自己的密码管理器。以下命令用隐藏输入读取它们。终端一依次输入网页令牌、Codex 连接令牌、DSH 连接令牌。启动后端后，在 [统一网页](http://127.0.0.1:3220/) 输入**网页令牌**，点击“连接统一后端”，此时两个助手都应显示离线。
+
+```sh
+read -rsp "网页令牌 " SESSIONHUB_TOKEN && echo
+read -rsp "Codex 连接令牌 " OFFICE_CODEX && echo
+read -rsp "DSH 连接令牌 " OFFICE_DSH && echo
+SESSIONHUB_TOKEN="$SESSIONHUB_TOKEN" OFFICE_CODEX="$OFFICE_CODEX" OFFICE_DSH="$OFFICE_DSH" \
+  go run ./server/cmd/sessionhub-server -config "$HOME/sessionhub-demo/proxies.json"
+```
+
+终端二输入同一个 Codex 连接令牌。示例只允许从当前项目新建会话，关闭这次启动邮件，保留独立的本机直连端口。
+
+```sh
+read -rsp "Codex 连接令牌 " SESSIONHUB_PROXY_TOKEN && echo
+SESSIONHUB_PROXY_TOKEN="$SESSIONHUB_PROXY_TOKEN" SESSIONHUB_MAIL_CONFIG=off \
+  go run ./local-proxy/cmd/sessionhub serve -agent codex -listen 127.0.0.1:3221 \
+  -server ws://127.0.0.1:3220 -proxy-id office -project .
+```
+
+装有 DSH 时，在终端三输入同一个 DSH 连接令牌。只使用 Codex 时，可在启动前从配置中删除 DSH 那一项并跳过此步。
+
+```sh
+read -rsp "DSH 连接令牌 " SESSIONHUB_PROXY_TOKEN && echo
+SESSIONHUB_PROXY_TOKEN="$SESSIONHUB_PROXY_TOKEN" SESSIONHUB_MAIL_CONFIG=off \
+  go run ./local-proxy/cmd/sessionhub serve -agent dsh -listen 127.0.0.1:3222 \
+  -server ws://127.0.0.1:3220 -proxy-id office -project .
+```
+
+刷新统一网页的会话列表，按代理和助手筛选。即使目录和原生 ID 相同，两边也有各自的历史、输入和回执。停掉一个进程，刷新后另一个仍能使用。重新执行原命令后刷新即可确认已连接。后端重启时本机代理会自动重连，网页需要重新登录。**断线不会自动重发消息**，请先核对原会话。
+
+跨机器部署时，每台机器使用稳定且不同的 `proxyId`。在后端指定 `-listen IP:3220 -tls-cert 证书链文件 -tls-key 私钥文件`，代理使用 `-server wss://证书对应的主机名:3220`，浏览器使用对应的 HTTPS 地址。客户端需信任证书。只向各代理提供自己的连接令牌，无需开放它的直连端口。参数、数据保存范围及故障处理见[统一后端接口](docs/reference/session-api.md#统一后端)。
 
 ## 在可信局域网中访问
 
@@ -216,7 +265,7 @@ SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -listen 127
 
 在仓库根目录运行 `go test -count=1 ./...` 检查静态资源路由、双地址监听、模拟启动邮件、登录与排队。安装前端依赖后，运行 `pnpm --dir web test` 检查流式解析、历史合并和 Markdown 渲染。[浏览器脚本](web/tests/test-web.cjs)可分别检查编译后的网页和 Vite 开发模式，覆盖手机与桌面布局、保持登录、项目选择、新建会话、历史分页、草稿、排队及断线重试。
 
-[网页与局域网验收](docs/testing/web-session-roundtrip.md)提供可复跑命令、独立测试端口、跨设备操作和实测记录。自动回归使用临时服务，关闭或模拟真实发信。
+[网页与局域网验收](docs/testing/web-session-roundtrip.md)提供可复跑命令、独立测试端口、跨设备操作和实测记录。自动回归使用临时服务，关闭或模拟真实发信。[多代理回归](web/tests/multi-proxy.cjs)使用临时后端、三个本机代理和模拟助手，检查重名会话隔离、掉线与重连。
 
 ## Windows 验收
 

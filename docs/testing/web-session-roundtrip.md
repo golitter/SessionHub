@@ -64,6 +64,17 @@ node --test-name-pattern='DSH|Codex|queue|delivery|examples|incomplete native|dr
   web/tests/test-web.cjs "$work/sessionhub"
 ```
 
+### 多代理跨进程验收
+
+在 Linux 上完成上面的网页构建并保留同一终端的 `work` 变量。确认 `PATH` 中有 Python 3，临时目录允许执行测试程序。在仓库根目录运行以下命令。
+
+```sh
+go build -o "$work/sessionhub-server" ./server/cmd/sessionhub-server
+node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
+```
+
+[测试脚本](../../web/tests/multi-proxy.cjs)启动独立的后端、两组代理身份和三个本机代理进程，使用[模拟 Codex 和 DSH](../../web/tests/fixtures/multi-proxy.py)、随机回环端口及临时数据。预期同名项目与相同原生会话 ID 仍能分别读取、续聊和新建，草稿互不覆盖。一个助手离线时另一个仍可用。后端重启后连接恢复，消息不会自动重发。测试结束后释放进程及临时目录。
+
 ## 跨设备验收步骤
 
 ### 准备独立会话和端口
@@ -142,6 +153,8 @@ node --test-name-pattern='DSH|Codex|queue|delivery|examples|incomplete native|dr
 
 2026 年 12 月 12 日至 13 日在 Linux 上验证。测试数量以当次版本的输出为准。
 
+- 12 月 13 日验证统一后端。Linux 上 Go 全量测试和竞态检测通过，竞态检测覆盖 135 个顶层用例，无跳过。连接、注册、路由及本机转发额外重复三轮竞态测试。前端 41 项单测、7 项开发模式浏览器测试及 152 项打包版 Chromium 测试全部通过。使用 README 示例配置启动临时后端，确认首次连接前的两个助手均为离线，数据库按默认路径创建。
+- 三个本机代理进程连接临时后端，Chromium 验证同目录同 ID 读写隔离、Codex 排队、DSH 重试、新建续聊和断线不重发。另用 33 条记录补测第 31 条会话的离线恢复，确认无需手动翻页，原草稿仍可发送。回环环境还验证了 WSS、心跳超时和后端停机时保留直连。两个 Windows x64 程序均交叉编译通过。多机实网、手机跨设备及 Windows 真机未在本轮验证。
 - 12 月 13 日补充 DSH 只读历史、模型同步和升级提示后，Go 全量测试与竞态检测通过，竞态检测覆盖 96 个顶层用例，无跳过。38 个前端单测、7 个开发模式用例、140 个打包版 Chromium 用例全部通过。按上面的筛选命令复跑 80 个用例，全部通过。另将模型响应倒序、列表故障、翻页、桌面消息和格式升级相关的 7 个用例连续运行 3 轮，均通过。Windows x64 代理与测试程序交叉编译通过，本轮未在 Windows 真机运行。
 - 12 月 13 日在 Linux 使用 Node.js 24.17.0 和 pnpm 11.17.0 验证 React 网页。先在无依赖、无构建产物的目录验证安装和构建。修复消息回执与历史同步后，重新构建，格式检查、ESLint、TypeScript 和 38 个 Vitest 用例通过。
 - 同时启用 `SESSIONHUB_TEST_CODEX_SOCKET` 和 `SESSIONHUB_TEST_DSH` 的 Go 竞态检测通过 85 个顶层用例，无跳过。未构建网页的 Go 程序也能编译，配合 Vite 通过 7 个开发模式浏览器用例。

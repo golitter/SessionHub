@@ -1,6 +1,37 @@
 # SessionHub 会话 HTTP 接口
 
-基础路径为 `/api/v1`，例如下表中的 `POST /mail-login` 对应 `POST /api/v1/mail-login`。每个代理进程只服务一个助手，默认使用 Codex。连接到同一助手和数据目录的多个进程可能看到同一批原生会话。浏览器登录、登录码、临时令牌、排队确认和代理的并发写入限制按进程管理。启动方法见 [README](../../README.md#启动本地-http-接口)。
+基础路径为 `/api/v1`，例如下表中的 `POST /mail-login` 对应 `POST /api/v1/mail-login`。以下默认描述直连模式。[统一后端](#统一后端)沿用这些业务接口，另有来源、登录和分页约定。每个本机代理进程只服务一个助手，默认使用 Codex。连接到同一助手和数据目录的多个进程可能看到同一批原生会话。浏览器登录、登录码、临时令牌、排队确认和代理的并发写入限制按进程管理。启动方法见 [README](../../README.md#启动本地-http-接口)。
+
+## 统一后端
+
+在仓库根目录运行 `go run ./server/cmd/sessionhub-server -config FILE`，或编译后运行 `sessionhub-server`。启动及连接示例见[从一个网页连接多台代理](../../README.md#从一个网页连接多台代理)。
+
+| 参数或配置 | 行为 |
+| --- | --- |
+| `-config FILE` | 必填。启动时读取一个对象，唯一字段 `proxies` 是数组，允许 0 至 64 条。修改后需重启。 |
+| `-listen IP:PORT` | 默认 `127.0.0.1:3220`。明文监听只允许回环 IP。 |
+| `-tls-cert FILE` 和 `-tls-key FILE` | 成对指定证书链与私钥，启用 HTTPS 和 WSS。跨机器连接需要可信证书和匹配的主机名。 |
+| `-db FILE` | 默认为配置文件同目录的 `sessionhub.db`。SQLite 保存当前代理标识、显示名、助手和最近连接时间。重新加载配置时移除不再配置的记录。可用 `:memory:` 做临时验证。 |
+| 后端环境变量 `SESSIONHUB_TOKEN` | 网页与 HTTP 客户端使用的主令牌，必填。统一入口只支持主令牌和它签发的浏览器登录，不提供启动邮件及登录码兑换。`/browser-session` 响应带有 `X-SessionHub-Mode: unified`，让登录页显示正确的指引。后端重启会清空登录。 |
+| 本机代理 `serve -server URL -proxy-id ID` | 两个参数配套使用，URL 为 `wss://主机:端口` 或 `ws://回环IP:端口`，不带凭据、查询或片段。保留原直连入口。未设置时仅直连。 |
+| 本机代理环境变量 `SESSIONHUB_PROXY_TOKEN` | 仅用于主动连接统一后端，值对应下表中的 `tokenEnv` 指向的变量。与本机直连登录令牌分开。连接令牌和后端主令牌均至少 32 个可见 ASCII 字符，不含空格，使用不同随机值。 |
+
+每条注册配置必须提供下列四个字符串字段。每个代理 ID 和助手组合只能注册一次。
+
+| 字段 | 取值 |
+| --- | --- |
+| `proxyId` | 1 至 64 个 ASCII 字母、数字、下划线或连字符，首字符为字母或数字。稳定标识一台机器，避免重新分配给另一台机器。 |
+| `name` | 非空显示名，不含首尾空白或控制字符。同一台机器的所有助手共用名称，不同机器使用不同名称。 |
+| `agent` | `codex` 或 `dsh`，须与本机进程一致。 |
+| `tokenEnv` | 后端读取连接令牌的环境变量名。仅含 ASCII 字母、数字、下划线，不能以数字开头。配置文件中只填变量名。 |
+
+[连接入口](../../server/internal/gateway/gateway.go)为 `GET /api/v1/connect/{proxyId}/{agent}` 的 WebSocket 升级，使用该来源专用的 Bearer 令牌。认证失败返回 `401`，已有同一来源在线时新连接返回 `409`。连接成功后每 20 秒进行心跳检查，65 秒没有收到对端心跳或应答会关闭连接。本机代理按 1 至 30 秒退避重连。后端只转发[六个业务操作](../../internal/bridge/bridge.go)，不转发浏览器凭据。一次请求只走一个连接，断线后不会在新连接上重放。
+
+- 统一入口的 `GET /projects` 和 `GET /sessions` 附加 `proxies` 数组。每项有 `proxyId`、`name`、`agent`、`online`、可选的 `lastConnectedAt`（Unix 秒）与本次读取的 `error`。离线和无代理都可返回 HTTP 200。并发读取最多等 5 秒，单个来源失败时返回其余结果。在线只表示连接已建立。
+- 项目、会话和 `session.created` 另带 `proxyId`、`proxyName`、`nativeId`。后端按代理、助手、资源类型和原生 ID 生成稳定的全局 ID。后续请求用列表的 `id` 或新建事件的 `sessionId`，不解析、不拼接。历史、排队回执和事件中的 `sessionId` 以及事件的 `params.threadId` 使用全局会话 ID。`turnId`、`requestId` 和 `queueId` 保留原值。历史按需读取，后端数据库不保存会话正文或令牌。
+- 统一会话列表的 `limit` 为 1 至 1000，默认 25。按在线来源分摊每页条数，每个来源独立翻页，**页内**按更新时间降序排列。可能不足一页，继续以 `nextCursor` 为准。未轮到的来源下页优先。翻页时单个在线来源读取失败，会保留其位置供下次翻页再试一次。再次失败或离线后，从首页刷新即可重新发现。历史仍用所选来源自己的游标。
+- 统一入口限制每个来源的单次列表响应为 8 MiB，单次历史响应为 64 MiB，单条流事件为 16 MiB。历史过大时可减小 `limit` 或用 `view=messages`。单连接最多 32 个并发操作，读取过慢、单个请求积压超过 2 MiB 时中断该请求。
+- 目标缺失或资源类型不符返回 `404`。收到 `503` 且 `code=proxy_offline` 表示请求未发给本机代理。收到 `502 proxy_interrupted` 或流在终态前中断，发送结果可能未知，应核对历史。占用提示、用户确认排队及 DSH 重试 ID 规则与直连相同。
 
 ## 登录与连接
 
@@ -55,7 +86,7 @@
 | `GET /sessions` | 可选 `cwd`、`limit`、`cursor` | `sessions`、`nextCursor` |
 | `GET /sessions/{id}/history` | 可选 `limit`、`cursor`、`view` | `sessionId`、`turns`、`nextCursor` |
 
-从列表取原生 `id`，编码为一个 URL 路径段。不要用标题或目录作 ID。以下参数只适用于上表对应的接口。
+从列表取 `id`，编码为一个 URL 路径段。直连返回原生 ID，统一后端返回全局 ID。不要用标题或目录作 ID。以下参数只适用于上表对应的接口。
 
 | 参数 | 取值与行为 |
 | --- | --- |
@@ -147,7 +178,7 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 
 网页将 Codex 在 `turn.accepted` 事件中返回的 `turnId` 与同一会话历史中的轮次 `id` 对照，同时核对用户消息原文。匹配且状态为 `completed` 时清空仍未编辑的输入。只有正文相同、缺少轮次 ID 或仍缺少结束记录时，不能确认成功。明确收到 `turn/completed` 且状态为 `failed` 或 `interrupted` 后保留输入，允许手动重试。
 
-Codex 的 `turn/start` 可能在代理取得轮次 ID 前已经执行。此时 HTTP `502`、`504` 或新建会话后的 `turn.error` 都可能意味着结果未知。网页保留输入，等待用户核对。已收到 `session.created` 时，重试仍使用该事件返回的原生会话 ID。
+Codex 的 `turn/start` 可能在代理取得轮次 ID 前已经执行。此时 HTTP `502`、`504` 或新建会话后的 `turn.error` 都可能意味着结果未知。网页保留输入，等待用户核对。已收到 `session.created` 时，重试仍使用该事件返回的会话 ID。
 
 ## Codex 占用与排队
 
@@ -204,7 +235,7 @@ Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[�
 
 网页首次连接时，确认或恢复登录、获取项目和会话列表、定位上次会话共用 60 秒。其中定位后续分页最多使用 12 秒，失败时可以先使用首页。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页先核对最近 3 轮，必要时按游标补读到上次可见的位置。更早的记录可以手动翻页核对。停止跟踪不会撤回已提交的消息。
 
-共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，其中列表请求最多占 8 秒。失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。
+共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，其中列表请求在直连时最多占 8 秒，在统一后端模式下连同项目和定位查询最多占 12 秒。失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。
 
 - 网页实现见[请求与缓存](../../web/src/api/client.ts)、[流式事件](../../web/src/api/stream.ts)、[前台同步](../../web/src/features/sessions/sync.ts)和[工作区与排队跟踪](../../web/src/stores/workspace.ts)。
 - 代理实现见[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)和 [DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)。
