@@ -1054,6 +1054,58 @@ test("a complete rollback to empty clears history and its old cursor", async t =
   assert.equal(await page.getByText("问题 A", { exact: true }).count(), 0);
 });
 
+test("a list fetched before sending cannot override the confirmed model", async t => {
+  const page = await open(t);
+  await connect(page, "codex", r => stream(r, [
+    { ...accepted, model: "confirmed-model", reasoningEffort: "high" },
+    { method: "item/completed", params: { threadId: "A", item: reply("发送成功") } }, completed,
+  ]));
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/v1/sessions", route => release(route));
+  await button(page, "刷新会话列表").click();
+  const route = await delayed;
+  await page.locator("#message").fill("hi");
+  await page.locator("#message").press("Enter");
+  await page.getByText("发送成功", { exact: true }).waitFor();
+  await route.fulfill({ json: { sessions: [{ ...topic("A", "codex"), model: "old", reasoningEffort: "low" }] } });
+  await page.waitForFunction(() => !document.querySelector("#reloadList").disabled);
+  assert.match(await page.locator(".toolbar").innerText(), /confirmed-model[^]*High/);
+});
+
+test("open session details reflect the same model and effort as live updates", async t => {
+  const page = await open(t, 320);
+  await page.clock.install();
+  await connect(page, "codex");
+  await page.route("**/api/v1/sessions", route => route.fulfill({ json: {
+    sessions: [{ ...topic("A", "codex"), model: "live-model", reasoningEffort: "xhigh" }],
+  } }));
+  await button(page, "会话详情").click();
+  await page.clock.fastForward(26000);
+  await page.waitForFunction(() => document.querySelector("#model").textContent === "live-model");
+  assert.match(await page.getByRole("dialog").innerText(), /live-model[^]*xhigh/);
+});
+
+test("Markdown keeps multiline TeX signs out of lists and adjacent prices out of inline math", async t => {
+  const page = await open(t, 320);
+  const answer = [
+    "月费 $10，公式为$x+1$。", "", "$$", "- x + y = 0", "$$", "",
+    "\\[", "+ x^2", "\\]", "", "- 仅这一项", "", "```tex", "$$", "- x", "$$", "```",
+  ].join("\n");
+  await connect(page, "codex", route => stream(route, [
+    accepted, { method: "item/completed", params: { threadId: "A", item: reply(answer) } }, completed,
+  ]));
+  await page.locator("#message").fill("显示公式");
+  await button(page, "发送消息").click();
+  const body = page.locator("#log .answer .content").last();
+  await body.locator("pre").waitFor();
+  assert.deepEqual(await body.locator("li").allTextContents(), ["仅这一项"]);
+  assert.equal(await body.locator("math[display=block]").count(), 2);
+  assert.equal(await body.locator(".md-math math").count(), 1);
+  assert.ok((await body.textContent()).includes("月费 $10，公式为"));
+  assert.equal(await body.locator("pre").textContent(), "$$\n- x\n$$");
+});
+
 test("keyboard navigation can skip the sidebar and return to search", async t => {
   const page = await open(t);
   await button(page, "浏览示例").click();

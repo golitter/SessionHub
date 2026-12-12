@@ -1,8 +1,9 @@
 import temml from "./temml.min.js";
 
 // Explicit TeX delimiters only. A single dollar must touch its formula
-// and cannot close just before a digit (e.g. "$10–$20").
-const formulas = /(?<!\\)(?:\$\$([\s\S]{1,1024}?)\$\$|\\\[([\s\S]{1,1024}?)\\\]|\\\(([^\n]{1,1024}?)\\\)|(?<!\$)\$(?![\s$])([^$\n]{1,1024}?)(?<![\s\\])\$(?![$\d]))/g;
+// and cannot close just before a digit (e.g. "$10–$20"). Treat a
+// price followed by Chinese punctuation as text even without spaces.
+const formulas = /(?<!\\)(?:\$\$([\s\S]{1,1024}?)\$\$|\\\[([\s\S]{1,1024}?)\\\]|\\\(([^\n]{1,1024}?)\\\)|(?<!\$)\$(?![\s$]|[+-]?\d+(?:\.\d+)?[，。！？；：、])([^$\n]{1,1024}?)(?<![\s\\])\$(?![$\d]))/g;
 
 function equation(source, displayMode) {
   const box = document.createElement("span");

@@ -111,6 +111,19 @@ export function format(node, text, snippet) {
   }
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
+    // A leading + or - inside a display formula is not a list marker.
+    const marker = line.trim();
+    if (marker === "$$" || marker === "\\[") {
+      const close = marker === "$$" ? marker : "\\]";
+      let end = i + 1;
+      while (end < lines.length && lines[end].trim() !== close) end++;
+      if (end < lines.length) {
+        flush();
+        fragment.append(element("p", lines.slice(i, end + 1).join("\n")));
+        i = end + 1;
+        continue;
+      }
+    }
     const fence = /^ {0,3}(`{3,}|~{3,})([^`~]*)$/.exec(line);
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+)$/s.exec(line);
     const table = !fence && !heading && line.includes("|") && tableBlock(lines, i);

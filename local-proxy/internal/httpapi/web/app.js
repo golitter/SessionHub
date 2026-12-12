@@ -166,7 +166,7 @@ $("guide").onclick = $("help").onclick = () => {
   $("instructions").hidden = false;
   $("dialog").showModal();
 };
-$("info").onclick = () => {
+function renderDetails() {
   const dl = $("details").querySelector("dl");
   dl.replaceChildren();
   for (const [label, value] of [
@@ -179,6 +179,9 @@ $("info").onclick = () => {
   ]) {
     if (value) dl.append(el("dt", "", label), el("dd", "", value));
   }
+}
+$("info").onclick = () => {
+  renderDetails();
   $("dialogTitle").textContent = connected ? "会话详情" : "示例会话详情";
   $("chooseProject").hidden = true;
   $("details").hidden = false;
@@ -508,6 +511,7 @@ function renderHeader() {
   $("model").title = codex ? "会话模型 · " + $("model").textContent : "";
   $("effort").title = codex ? "推理强度 · " + $("effort").textContent : "";
   document.querySelector(".crumb").hidden = $("info").hidden = !current;
+  if (current && $("dialog").open && !$("details").hidden) renderDetails();
 }
 
 function select(session, missing = false, remember = true) {
@@ -776,8 +780,9 @@ $("composer").onsubmit = async e => {
   if (sending || reading || missingSession || !connected || !current || queued.has(current.id) || message.disabled || !text.trim()) return;
   const data = { text };
   const projectId = current.projectId;
-  // An older list response cannot contain the ID about to be created.
-  if (projectId) listing?.abort();
+  // A list from before this send may omit the new thread or report
+  // older model settings than the ones confirmed by turn.accepted.
+  listing?.abort();
   if (!projectId && current.agent === "dsh") {
     const prior = drafts.get(current.id)?.retry;
     data.requestId = prior?.text === text ? prior.requestId : newRequestId();
