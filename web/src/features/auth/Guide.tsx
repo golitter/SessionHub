@@ -1,16 +1,43 @@
 import { Dialog } from "@/components/ui/dialog"
 import { lan, proxyName } from "@/app/context"
+import type { MailLogin } from "./login"
 
-export function Guide({ close, unified }: { close: () => void; unified?: boolean }) {
+interface GuideProps {
+  close: () => void
+  unified?: boolean
+  mailLogin?: MailLogin
+}
+
+export function Guide({ close, unified, mailLogin }: GuideProps) {
+  if (!mailLogin)
+    return (
+      <Dialog title="如何连接" onDismiss={close}>
+        <p>示例页面不会连接真实服务。请点击「返回登录」，再通过「查看指引」确认当前服务的登录方式。</p>
+      </Dialog>
+    )
+
   if (unified)
     return (
       <Dialog title="连接统一后端" onDismiss={close}>
+        {mailLogin === "persistent" && (
+          <p>
+            使用已配置的长期密钥（SHK- 开头）。更换密钥前可重复使用，后端重启后仍然有效。
+            如果已启用启动邮件，可以从邮件中复制密钥。请勿转发。
+          </p>
+        )}
         <p>
-          使用启动统一后端时设置的网页令牌 <code>SESSIONHUB_TOKEN</code>{" "}
-          登录。每台代理的连接令牌仅供代理进程使用。
+          使用启动统一后端时设置的网页令牌 <code>SESSIONHUB_TOKEN</code>
+          {mailLogin === "persistent" ? " 或长期密钥" : ""} 登录后，本浏览器会记住登录 7 天。
+          每台代理的连接令牌仅供代理进程使用。
         </p>
+        {mailLogin === "enabled" && (
+          <p>
+            也可以粘贴本次启动邮件中的一次性登录码（SHM- 开头）。登录码 10 分钟内可用一次，登录后有效 1
+            小时。
+          </p>
+        )}
         <p>登录后可以在侧栏查看各台机器的连接状态，按代理或助手筛选会话。</p>
-        <p>本浏览器的登录有效期为 7 天。退出、到期或后端重启后需重新登录。</p>
+        <p>退出、到期或后端重启后需重新登录。</p>
       </Dialog>
     )
 

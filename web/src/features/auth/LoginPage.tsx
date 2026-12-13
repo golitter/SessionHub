@@ -5,10 +5,12 @@ import { useStore } from "zustand"
 import { Button, IconButton } from "@/components/ui/button"
 import { lan, logo, useWorkspace } from "@/app/context"
 import { Guide } from "./Guide"
+import { credentials } from "./login"
 
 export function LoginPage() {
   const { login } = useWorkspace()
-  const { status, error, retry, connected, unified } = useStore(login.store)
+  const { status, error, retry, connected, unified, mailLogin = "enabled" } = useStore(login.store)
+  const credential = credentials[mailLogin]
   const field = useRef<HTMLInputElement>(null)
   const [reveal, setReveal] = useState(false)
   const [guide, setGuide] = useState(false)
@@ -58,7 +60,7 @@ export function LoginPage() {
           }}
         >
           <div className="login-label">
-            <label htmlFor="token">{unified ? "统一后端访问令牌" : "访问令牌或邮件登录码"}</label>
+            <label htmlFor="token">{credential.label}</label>
             <Button variant="ghost" id="guide" onClick={() => setGuide(true)}>
               查看指引
             </Button>
@@ -68,9 +70,9 @@ export function LoginPage() {
             <input
               ref={field}
               id="token"
-              aria-label="访问令牌"
+              aria-label={unified && mailLogin !== "disabled" ? undefined : "访问令牌"}
               type={reveal ? "text" : "password"}
-              placeholder={unified ? "请输入网页令牌" : "请输入令牌或登录码"}
+              placeholder={credential.placeholder}
               aria-describedby="hint loginNotice"
               autoCapitalize="none"
               spellCheck={false}
@@ -83,7 +85,7 @@ export function LoginPage() {
           </div>
           <p id="hint">
             {lan && <span id="tokenHelp">HTTP 未加密，请仅在可信局域网登录。</span>}
-            {unified ? "本浏览器记住登录 7 天。" : "本浏览器记住登录 7 天，邮件登录有效 1 小时。"}
+            {credential.hint}
           </p>
           <Button type="submit" id="login">
             {unified ? "连接统一后端" : lan ? "连接代理" : "连接本机"}
@@ -109,7 +111,7 @@ export function LoginPage() {
           </Button>
         )}
       </div>
-      {guide && <Guide unified={unified} close={() => setGuide(false)} />}
+      {guide && <Guide unified={unified} mailLogin={mailLogin} close={() => setGuide(false)} />}
     </section>
   )
 }

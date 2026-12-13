@@ -25,7 +25,7 @@ Vite 将两份图片打包为 `/web/assets/` 下带内容哈希的文件。浏�
 ## 从登录到打开会话
 
 1. [应用路由](../../web/src/app/App.tsx)给示例和实际会话分配独立的工作区。`/#/examples` 只用[内置示例](../../web/src/features/projects/examples.ts)，不会恢复登录或请求会话数据。实际工作区与页面同寿命。切到示例时取消请求、清空私有查询缓存，保留内存中的草稿和回执，并继续监听退出通知。返回后先重新确认登录。
-2. [登录流程](../../web/src/features/auth/login.ts)先检查浏览器的 HttpOnly Cookie。需要登录时才提交令牌或邮件登录码。登录成功后列表加载失败，重试只重新读取数据。主动退出会清空当前工作区，并通过 BroadcastChannel 通知同源的其他标签页。
+2. [登录流程](../../web/src/features/auth/login.ts)先通过 `/browser-session` 检查浏览器登录。统一网页根据[后端响应头](../reference/session-api.md#统一后端)显示网页令牌、长期邮件密钥或一次性登录码的输入提示。业务请求返回 `401` 导致登录失效时，统一网页会再次读取该接口，只更新登录提示，保留正在输入的内容。登录后浏览器携带 HttpOnly Cookie，列表加载失败时重试只重新读取数据。主动退出会清空当前工作区，并通过 BroadcastChannel 通知同源的其他标签页。
 3. [数据读取](../../web/src/features/sessions/repository.ts)同时取得助手、预设项目和首页会话。[最近访问记录](../../web/src/features/sessions/catalog.ts)在直连时按助手保存原生 ID，在统一模式下单独保存最近的全局 ID，恢复时在代理返回的列表里定位。历史会话按原助手的列表展示。
 4. [工作区](../../web/src/stores/workspace.ts)用 Zustand 管理选中项、请求状态和中断操作。[请求客户端](../../web/src/api/client.ts)用 TanStack Query 在内存中缓存项目、会话列表与各会话的历史。[草稿、重试标识和排队回执](../../web/src/features/chat/outbox.ts)只在当前页面有效。直连时即使会话和项目列表都为空，也可从 `assistants` 识别助手。助手发生变化会清空旧输入和回执，按新助手读取历史。
 

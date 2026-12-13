@@ -448,6 +448,114 @@ test("copying on LAN HTTP uses only the requested plain text and reports a denie
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 });
 
+test("unified login offers email codes only when enabled and explains expired codes", async t => {
+  const page = await open(t, 375);
+  const headers = { "X-SessionHub-Mode": "unified" };
+  await page.route("**/api/v1/browser-session", route => route.fulfill({
+    headers, status: route.request().method() === "GET" ? 204 : 401,
+  }));
+  const submit = button(page, "连接统一后端");
+  await page.reload();
+  await submit.waitFor();
+  assert.doesNotMatch(await page.locator("#connect").innerText(), /邮件登录/);
+
+  headers["X-SessionHub-Mail-Login"] = "enabled";
+  await page.reload();
+  await submit.waitFor();
+  assert.match(await page.locator("#connect label").innerText(), /令牌.*邮件登录码/);
+  assert.match(await page.locator("#hint").innerText(), /1 小时/);
+  await button(page, "查看指引").click();
+  const guide = await page.getByRole("dialog").innerText();
+  assert.match(guide, /SESSIONHUB_TOKEN/);
+  assert.match(guide, /10 分钟.*一次/);
+  await button(page, "关闭").click();
+  await page.locator("#token").fill("SHM-0123456789abcdefghijklmn");
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: /登录码.*过期.*网页令牌/ }).waitFor();
+  assert.equal(await page.locator("#token").inputValue(), "");
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 375);
+  await page.locator("#token").fill("wrong-web-token");
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: /访问令牌无效/ }).waitFor();
+});
+
+test("unified login distinguishes a persistent email key from the browser session", async t => {
+  const page = await open(t, 375);
+  const headers = { "X-SessionHub-Mode": "unified", "X-SessionHub-Mail-Login": "persistent" };
+  await page.route("**/api/v1/browser-session", route => route.fulfill({
+    headers, status: route.request().method() === "GET" ? 204 : 401,
+  }));
+  const submit = button(page, "连接统一后端");
+  await page.reload();
+  await submit.waitFor();
+  assert.match(await page.locator("#connect label").innerText(), /邮件.*密钥/);
+  assert.match(await page.locator("#hint").innerText(), /7 天/);
+  await button(page, "查看指引").click();
+  const guide = await page.getByRole("dialog").innerText();
+  assert.match(guide, /SHK-.*更换/);
+  assert.match(guide, /启用.*邮件/);
+  assert.match(guide, /重启.*重新登录/);
+  const transient = /一次性|10 分钟|1 小时/;
+  assert.doesNotMatch(guide, transient);
+  await button(page, "关闭").click();
+  const input = page.locator("#token");
+  await input.fill("SHM-0123456789abcdefghijklmn");
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: /SHK-/ }).waitFor();
+  assert.doesNotMatch(await page.locator("#loginNotice").innerText(), /最新启动邮件/);
+  assert.doesNotMatch(await page.locator("#loginPage").innerText(), transient);
+  await input.fill("SHK-wrong-key");
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: /密钥无效/ }).waitFor();
+  assert.equal(await input.inputValue(), "");
+  assert.doesNotMatch(await page.locator("#loginPage").innerText(), transient);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 375);
+  await button(page, "浏览示例").click();
+  await button(page, "打开会话列表").click();
+  await button(page, "如何连接").click();
+  assert.doesNotMatch(await page.getByRole("dialog").innerText(), transient);
+});
+
+test("expired unified login updates mail hints without clearing input or restoring access", async t => {
+  const page = await open(t);
+  const replies = Promise.withResolvers();
+  const headers = { "X-SessionHub-Mode": "unified", "X-SessionHub-Mail-Login": "enabled" };
+  let expired = false;
+  let reads = 0;
+  await page.route("**/api/v1/browser-session", async route => {
+    const method = route.request().method();
+    if (expired && method === "GET") {
+      assert.equal(route.request().headers().authorization, undefined);
+      await replies.promise;
+      // Another tab may already have signed in. This is a hints-only request.
+      return route.fulfill({ headers, json: { connected: true } });
+    }
+    return route.fulfill({ headers, status: method === "GET" ? 204 : 200 });
+  });
+  await page.route("**/api/v1/projects", route => route.fulfill({ json: { projects: [], proxies: [] } }));
+  await page.route("**/api/v1/sessions", route => {
+    reads++;
+    return route.fulfill(expired ? { status: 401, json: {} } : { json: { sessions: [], proxies: [] } });
+  });
+  await page.reload();
+  const input = page.locator("#token");
+  await input.fill("SHM-test");
+  await button(page, "连接统一后端").click();
+  const refresh = button(page, "刷新会话列表");
+  await refresh.waitFor();
+  expired = true;
+  headers["X-SessionHub-Mail-Login"] = "persistent";
+  await refresh.click();
+  await input.fill("SHK-partial");
+  replies.resolve();
+  await page.locator("#hint").filter({ hasText: /重复使用/ }).waitFor();
+  assert.equal(await input.inputValue(), "SHK-partial");
+  assert.match(await page.locator("#loginNotice").innerText(), /登录已失效/);
+  assert.equal(reads, 2);
+  await button(page, "查看指引").click();
+  assert.match(await page.getByRole("dialog").innerText(), /SHK-/);
+});
+
 test("email login retries just the session list after exchanging a single-use code", async t => {
   const page = await open(t, 375, true);
   const code = "SHM-0123456789abcdefghijklmn";
