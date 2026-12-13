@@ -18,9 +18,15 @@ go test -count=1 -race ./...
 需要核对登录恢复、项目选择、新建会话、邮件、双地址监听、Host 退出和 Codex 排队是否实际执行时，单独运行以下用例并查看 `PASS` 或 `SKIP`。
 
 ```sh
-go test -count=1 -v ./local-proxy/cmd/sessionhub ./local-proxy/internal/httpapi ./local-proxy/internal/codex \
-  -run 'Browser|ExpiredGrant|Independent|Project|StartSession|StartupMail|ServeEmails|MailLogin|HostExit|ServeHost|ServeSecond|LAN|Queue|ConcurrentConfirmations|ResumeConflict'
+go test -count=1 -v ./server/cmd/sessionhub-server ./server/internal/gateway ./local-proxy/cmd/sessionhub ./local-proxy/startupmail \
+  ./local-proxy/internal/httpapi ./local-proxy/internal/codex \
+  -run 'Browser|ExpiredGrant|Independent|Project|StartSession|StartupMail|PersistentMailKey|ServeEmails|MailLogin|HostExit|ServeHost|ServeSecond|LAN|Queue|ConcurrentConfirmations|ResumeConflict'
 ```
+
+统一后端的 [TestUnifiedStartupMail](../../server/cmd/sessionhub-server/mail_test.go) 用测试进程模拟 Agently，检查默认关闭、启用后发信、重启和提交失败。邮件应含实际访问地址及对应的登录凭据，不能包含主令牌或代理连接令牌。另有用例检查空密钥路径阻止启动、[收件人重复时拒绝发信](../../local-proxy/startupmail/mail_test.go)和 HTTPS 网址保留主机名。
+
+- 一次性登录码首次兑换应签发 1 小时的 HttpOnly Cookie，重用、跨重启使用或提交失败后使用均应返回 `401`。
+- 长期网页密钥应可反复登录，每次签发独立的 7 天 Cookie。重启、未开启发信或发信失败时仍能重新登录，更换密钥并重启后旧密钥失效。[网关测试](../../server/internal/gateway/gateway_test.go)检查密钥不能直接用于业务请求、临时令牌兑换或代理连接。
 
 双地址用例使用 IPv4 和 IPv6 回环地址，不对局域网开放测试服务。环境不允许回环监听或没有 IPv6 回环时，部分用例会跳过。真实 DSH Web Host 的用例须显式指定启动器，见 [DSH 自动回归](dsh-session-roundtrip.md#自动回归测试)。
 
@@ -130,16 +136,21 @@ node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
 
 ### 真实启动邮件
 
-仅在准备向本人邮箱发信时执行。先按[启动邮件配置](../../local-proxy/docs/startup-mail.md)核对工作区、主发件地址和收件地址。用上面的空闲端口启动命令，去掉本次命令的 `SESSIONHUB_MAIL_CONFIG=off`，确保启动环境也未设置 `off`。每次成功启动都会尝试提交一封真实邮件。
+仅在准备向本人邮箱发信时执行。先按[启动邮件配置](../../local-proxy/docs/startup-mail.md)核对工作区、主发件地址和收件地址。确认发信进程的环境没有设置 `SESSIONHUB_MAIL_CONFIG=off`。每次成功启动都会尝试提交一封真实邮件。
 
-核对收件时间和网址。在手机登录页首次兑换后，刷新并在同一浏览器另开标签页，确认能复用登录。再用不共享 Cookie 的浏览器尝试同一登录码。回到首个页面点“断开连接”，再用主令牌连接。测试登录码自然过期时，需另用一封未兑换的启动邮件，等待自代理启动起满 10 分钟。每次测试结束后用 `Ctrl + C` 停止相应的测试代理。
+- 直连模式使用[空闲端口启动命令](#准备独立会话和端口)，去掉本次命令的 `SESSIONHUB_MAIL_CONFIG=off`。
+- 统一模式按 [README 的多代理示例](../../README.md#从一个网页连接多台代理)准备测试用后端和代理。后端命令加 `-startup-mail`，使用局域网 IP、空闲端口和手机信任且包含该 IP 的证书。把代理的 `-server` 改为对应的 WSS 地址，两个代理都保留 `SESSIONHUB_MAIL_CONFIG=off`。让一个代理断开后重连，核对收件数量和网页登录状态。
+
+核对收件时间和网址。在手机登录后刷新并在同一浏览器另开标签页，确认能复用登录。再用不共享 Cookie 的浏览器尝试同一登录码。回到首个页面点“断开连接”，再用主令牌连接。测试一次性登录码自然过期时，需另用一封未兑换的启动邮件，等待自发信进程启动起满 10 分钟。
+
+测试统一后端的[长期网页密钥](../../local-proxy/docs/startup-mail.md#统一后端的长期网页密钥)时，另建仅供验收的密钥文件，在后端命令中加 `-mail-key-file` 和文件绝对路径。分别在两个独立浏览器登录，退出其中一个，检查另一个是否仍可使用。保留文件重启后端，核对两次邮件中的密钥是否一致，尝试用第一封邮件中的密钥重新登录。再换用新文件并重启，分别尝试旧密钥和新密钥。仅记录通过情况，不保存邮件正文或密钥。每次测试结束后用 `Ctrl + C` 停止相应的测试进程。
 
 ## 预期结果
 
 | 场景 | 通过条件 |
 | --- | --- |
 | 双地址与登录 | 两个入口使用同一端口。首次访问显示独立登录页，错误令牌无法读取项目和会话。登录后看到的是代理所在电脑的会话。 |
-| 保持登录 | 主令牌登录有效 7 天，邮件登录有效 1 小时。刷新和重开不延长有效期，主动断开只注销该浏览器在此地址的登录，并清除本地记住的会话 ID。 |
+| 保持登录 | 主令牌或长期网页密钥登录有效 7 天，一次性登录码登录有效 1 小时。刷新和重开不延长有效期，主动断开只注销该浏览器在此地址的登录，并清除本地记住的会话 ID。 |
 | 独立会话与项目“＋” | 无目录浏览或路径输入。独立会话每次使用新目录，侧栏不显示随机目录名。项目“＋”沿用所选项目的来源和目录。C 的两个标记各出现一次，D 的标记仅在 D 中出现。 |
 | 首条消息与断线 | 不同来源、不同项目的草稿互相独立。未取得新 ID 就断线时，切到其他会话再返回、清空输入后重新粘贴原文，仍提示查列表。按回车或点“允许重新创建”都不会直接重发。 |
 | 同目录的两种入口 | 模拟首条消息断线后，移除再恢复同一来源、同一目录的预设项，每次都刷新会话列表。搜索词、草稿和待确认提示应保留。手动允许重新创建并从历史入口发送，收到 `502 history_check_failed` 可再次提交，普通 `502` 仍需核对。 |
@@ -161,8 +172,8 @@ node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
 | 网络中断 | 收到完整的成功结束事件后断线仍保留回复。Codex 已接受后断线时，刷新对话核对历史。轮次 ID、原文和完成状态匹配才清除原输入。不同轮次的同文和编辑过的草稿不能误清。排队轮询收到 `401` 后停止，保留下一条草稿。 |
 | 未收到轮次 ID | 分别模拟 Codex 直接发送返回 HTTP `502`、`504`，以及新建时 `session.created` 后收到 `turn.error`。清空再输入原文，按回车仍不会重发。点“允许重新发送”后手动发送，只续聊原会话。将视口设为 320 × 568，检查该按钮无需滚动提示区就能完整看到。 |
 | Markdown 原文 | 回复包含 `<div>$x$</div>`、带多行缩进的 `<pre>` 和引用式链接。检查相邻 HTML 块分行显示、行内标签不另起一行，换行、缩进和地址定义按原文显示。正文没有内部占位符，也没有可点击链接或外部图片请求。 |
-| 启动邮件 | 一次成功启动只收到一封通知。邮件网址、端口与终端一致，不包含主令牌。有效期内第一次兑换成功，重复兑换或过期返回 `401`。主动注销成功返回 `204`，终端令牌仍可使用。 |
-| 关闭与重启 | 停止后两个旧入口均不可达，重启后旧邮件码、临时令牌和所有浏览器登录均失效。若沿用相同的 `SESSIONHUB_TOKEN`，主令牌仍可用。 |
+| 启动邮件 | 一次成功启动只收到一封通知。邮件的协议、主机名或 IP 和端口与终端一致，不包含主令牌或代理连接令牌。一次性登录码有效期内首次兑换成功，重复兑换或过期返回 `401`。长期网页密钥可在两个浏览器独立登录。统一模式下，代理重连不会触发后端再次发信或注销登录。 |
+| 关闭与重启 | 停止后旧入口不可达，重启后旧的一次性登录码、临时令牌和所有浏览器登录均失效。配置不变时主令牌和长期网页密钥仍可登录。更换密钥并重启后，旧密钥登录返回 `401`，新密钥可登录。 |
 
 ## 实测结果
 
