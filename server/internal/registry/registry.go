@@ -25,8 +25,9 @@ type Proxy struct {
 type key struct{ id, agent string }
 
 type registration struct {
-	index  int
-	digest [sha256.Size]byte
+	index    int
+	digest   [sha256.Size]byte
+	tokenEnv string
 }
 
 type Registry struct {
@@ -38,9 +39,9 @@ type Registry struct {
 
 // Open reconciles the database with the current configuration. Only configured
 // pairs retain their timestamps. A removed pair loses its registration.
-func Open(configPath, dbPath, browserToken string) (*Registry, error) {
+func Open(configPath, dbPath, browserToken string, extraBrowserKeys ...string) (*Registry, error) {
 	r := &Registry{entries: make(map[key]registration), proxies: []Proxy{}}
-	if err := r.configure(configPath, browserToken); err != nil {
+	if err := r.configure(configPath, append([]string{browserToken}, extraBrowserKeys...)); err != nil {
 		return nil, err
 	}
 	if dbPath != ":memory:" {
@@ -108,6 +109,15 @@ func (r *Registry) reconcile() error {
 }
 
 func (r *Registry) Close() error { return r.db.Close() }
+
+// TokenEnvNames identifies credentials to remove from child environments.
+func (r *Registry) TokenEnvNames() []string {
+	names := make([]string, 0, len(r.entries))
+	for _, entry := range r.entries {
+		names = append(names, entry.tokenEnv)
+	}
+	return names
+}
 
 func (r *Registry) Authorized(id, agent, authorization string) bool {
 	entry, ok := r.entries[key{id, agent}]

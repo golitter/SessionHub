@@ -116,10 +116,10 @@ func (b *browserSessions) handle(w http.ResponseWriter, r *http.Request, master 
 		}
 	case http.MethodPost:
 		var err error
-		if master {
+		if master || b.mail.matchesBrowserKey(r.Header.Get("Authorization")) {
 			c.Value, err = b.issue()
 			c.MaxAge = int(browserLifetime / time.Second)
-		} else if b.mail != nil {
+		} else if b.mail != nil && !b.mail.Persistent() {
 			c.Value, err = b.mail.exchange(r.Header.Get("Authorization"))
 			c.MaxAge = int(mailSessionLifetime / time.Second)
 		}

@@ -32,6 +32,10 @@ type gateway struct {
 }
 
 func New(token string, records directory, hub transport) http.Handler {
+	return NewWithMailLogin(token, records, hub, nil)
+}
+
+func NewWithMailLogin(token string, records directory, hub transport, login *localproxy.MailLogin) http.Handler {
 	// Keep partial results inside the browser background refresh budget.
 	g := gateway{registry: records, hub: hub, listTimeout: 5 * time.Second}
 	api := http.NewServeMux()
@@ -50,9 +54,14 @@ func New(token string, records directory, hub transport) http.Handler {
 		}
 		hub.Connect(w, r, id, agent)
 	})
-	protected := localproxy.WithBrowserLogin(token, api)
+	protected := localproxy.WithMailLogin(token, api, login)
 	mux.HandleFunc("/api/v1/browser-session", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-SessionHub-Mode", "unified")
+		if login.Persistent() {
+			w.Header().Set("X-SessionHub-Mail-Login", "persistent")
+		} else if login != nil {
+			w.Header().Set("X-SessionHub-Mail-Login", "enabled")
+		}
 		protected.ServeHTTP(w, r)
 	})
 	mux.Handle("/", protected)

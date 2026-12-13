@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -18,7 +19,7 @@ var envName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 
 // Parse exactly one proxies array. Neither a repeated field nor a second
 // array may silently replace an operator's choice of identity or credential.
-func (r *Registry) configure(path, browserToken string) error {
+func (r *Registry) configure(path string, browserKeys []string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -54,7 +55,7 @@ func (r *Registry) configure(path, browserToken string) error {
 		if len(fields) != 0 || !take(json.Delim('}')) {
 			return malformed
 		}
-		if err := r.add(p, env, browserToken); err != nil {
+		if err := r.add(p, env, browserKeys); err != nil {
 			return fmt.Errorf("proxies[%d]: %w", len(r.proxies), err)
 		}
 	}
@@ -64,7 +65,7 @@ func (r *Registry) configure(path, browserToken string) error {
 	return nil
 }
 
-func (r *Registry) add(p Proxy, env, browserToken string) error {
+func (r *Registry) add(p Proxy, env string, browserKeys []string) error {
 	if !bridge.ValidID(p.ID) || p.Agent != "codex" && p.Agent != "dsh" {
 		return errors.New("invalid proxyId or agent")
 	}
@@ -79,7 +80,7 @@ func (r *Registry) add(p Proxy, env, browserToken string) error {
 		return errors.New("invalid tokenEnv")
 	}
 	token := os.Getenv(env)
-	if !bridge.ValidToken(token) || token == browserToken {
+	if !bridge.ValidToken(token) || slices.Contains(browserKeys, token) {
 		return errors.New("tokenEnv must supply an independent token of at least 32 visible ASCII characters")
 	}
 	digest := sha256.Sum256([]byte("Bearer " + token))
@@ -93,7 +94,7 @@ func (r *Registry) add(p Proxy, env, browserToken string) error {
 			return errors.New("each proxy registration must have a distinct token")
 		}
 	}
-	r.entries[k] = registration{index: len(r.proxies), digest: digest}
+	r.entries[k] = registration{index: len(r.proxies), digest: digest, tokenEnv: env}
 	r.proxies = append(r.proxies, p)
 	return nil
 }

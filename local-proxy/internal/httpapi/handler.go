@@ -65,7 +65,7 @@ func WithAuthentication(routes http.Handler, token string, login *MailLogin) htt
 			browsers.handle(w, r, master)
 			return
 		}
-		if login != nil && token != "" && r.URL.Path == "/api/v1/mail-login" {
+		if login != nil && !login.Persistent() && token != "" && r.URL.Path == "/api/v1/mail-login" {
 			login.handle(w, r, auth)
 			return
 		}

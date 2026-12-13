@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	localproxy "sessionhub/local-proxy"
 	"sessionhub/server/internal/registry"
 )
 
@@ -76,6 +77,50 @@ func TestCredentialsAreNotInterchangeable(t *testing.T) {
 			t.Errorf("%v: %d %v", tt, w.Code, w.Body.String())
 		}
 	}
+}
+
+func TestPersistentMailKeyIsOnlyForBrowserLogin(t *testing.T) {
+	key := "SHK-" + strings.Repeat("a1", 32)
+	h := NewWithMailLogin("browser", machines, link{}, localproxy.NewPersistentMailLogin(key))
+	for _, tt := range []struct{ method, path string }{
+		{"GET", "projects"}, {"GET", "connect/a/codex"}, {"POST", "mail-login"},
+	} {
+		if w := call(h, tt.method, tt.path, "", key); w.Code != 401 {
+			t.Fatalf("unexpected access to %s: %d", tt.path, w.Code)
+		}
+	}
+	if w := call(h, "POST", "browser-session", "", key+"x"); w.Code != 401 {
+		t.Fatalf("incorrect login key accepted: %d", w.Code)
+	}
+	login := func() *http.Cookie {
+		t.Helper()
+		w := call(h, "POST", "browser-session", "", key)
+		if w.Code != 200 || len(w.Result().Cookies()) != 1 || strings.Contains(w.Body.String(), key) {
+			t.Fatal("browser login failed or disclosed its key")
+		}
+		return w.Result().Cookies()[0]
+	}
+	check := func(method string, cookie *http.Cookie, status int) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/v1/browser-session", nil)
+		r.Header.Set("X-SessionHub", "web")
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s browser session returned %d, want %d", method, w.Code, status)
+		}
+	}
+	first, second := login(), login()
+	check("DELETE", first, 204)
+	check("GET", first, 204)
+	check("GET", second, 200)
+	check("GET", login(), 200)
+	// Restart with the same key. A grant from the old process cannot be
+	// restored, but the user can sign in again without waiting for email.
+	h = NewWithMailLogin("browser", machines, link{}, localproxy.NewPersistentMailLogin(key))
+	check("GET", second, 204)
+	check("GET", login(), 200)
 }
 
 func TestCatalogPaginationAndIsolation(t *testing.T) {
