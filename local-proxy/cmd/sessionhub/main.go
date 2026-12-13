@@ -22,6 +22,7 @@ import (
 	"sessionhub/local-proxy/internal/httpapi"
 	"sessionhub/local-proxy/internal/relay"
 	"sessionhub/local-proxy/internal/session"
+	"sessionhub/local-proxy/startupmail"
 	"sessionhub/web"
 )
 
@@ -269,7 +270,7 @@ func serve(ctx context.Context, adapter session.Adapter, cfg serveConfig, stderr
 		}
 		listeners = append(listeners, lan)
 	}
-	mailer, mailErr := loadStartupMail()
+	mailer, mailErr := startupmail.Load()
 	var login *httpapi.MailLogin
 	var code string
 	if mailer != nil {
@@ -317,11 +318,11 @@ func serve(ctx context.Context, adapter session.Adapter, cfg serveConfig, stderr
 	} else if mailer != nil && ctx.Err() == nil {
 		// The LAN listener, when present, is last. Use its assigned port,
 		// including when the caller requested port zero.
-		target := listeners[len(listeners)-1].Addr().String()
+		target := "http://" + listeners[len(listeners)-1].Addr().String() + "/"
 		finished := make(chan struct{})
 		go func() {
 			defer close(finished)
-			if err := mailer.send(lifetime, target, cfg.lanIP != "", code); err != nil {
+			if err := mailer.Send(lifetime, target, cfg.lanIP != "", code); err != nil {
 				login.Revoke()
 				if lifetime.Err() == nil {
 					fmt.Fprintf(stderr, "SessionHub startup email failed: %v\n", err)

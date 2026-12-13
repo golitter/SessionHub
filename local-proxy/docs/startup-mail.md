@@ -44,7 +44,7 @@ Linux 默认路径为 `~/.config/sessionhub/startup-mail.json`。设置了 `XDG_
 | `workspace` | 否 | 账号核对和发件命令都使用这个 `AGENTLY_WORKSPACE`。省略或留空时沿用启动环境。名称不能是 `.` 或 `..`，也不能包含正斜杠、反斜杠、空格、制表符或换行。 |
 | `cli` | 否 | `agently-cli` 可执行文件的绝对路径。省略时从 `PATH` 查找。在 Windows 上建议指定原生 `agently-cli.exe`。 |
 
-配置只接受表中的字段。授权凭据由 Agently 管理。不要把个人配置、主令牌或邮件正文提交到代码仓库。
+配置使用不超过 64 KiB 的普通文件。只接受表中的小写字段且每个字段最多出现一次，值必须是字符串。重复填写收件人等配置错误会跳过发信，服务仍可使用。授权凭据由 Agently 管理。不要把个人配置、密钥文件、令牌或邮件正文提交到代码仓库。
 
 ## 启动并登录
 
@@ -73,4 +73,4 @@ Linux 默认路径为 `~/.config/sessionhub/startup-mail.json`。设置了 `XDG_
 SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -listen 127.0.0.1:0
 ```
 
-自动测试和真实投递的验收条件见[网页与局域网验收](../../docs/testing/web-session-roundtrip.md)。实现见[启动逻辑](../cmd/sessionhub/main.go)、[Agently 调用](../cmd/sessionhub/mail.go)、[浏览器登录](../internal/httpapi/browser.go)和[登录码兑换](../internal/httpapi/mail_login.go)。
+自动测试和真实投递的验收条件见[网页与局域网验收](../../docs/testing/web-session-roundtrip.md)。实现见[启动逻辑](../cmd/sessionhub/main.go)、[Agently 调用](../startupmail/mail.go)、[浏览器登录](../internal/httpapi/browser.go)和[登录码兑换](../internal/httpapi/mail_login.go)。

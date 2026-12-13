@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"sessionhub/local-proxy/startupmail"
 )
 
 // The test process stands in for Tencent's CLI. Only the two documented
@@ -26,6 +28,9 @@ func fakeAgently() int {
 	mode := os.Getenv("SESSIONHUB_TEST_MAIL_MODE")
 	if os.Getenv("SESSIONHUB_TOKEN") != "" || os.Getenv("SESSIONHUB_PROXY_TOKEN") != "" ||
 		os.Getenv("SESSIONHUB_MAIL_CONFIG") != "" || os.Getenv("AGENTLY_WORKSPACE") != "test-monitor" {
+		return 1
+	}
+	if mode == "https" && (os.Getenv("HUB_TEST_DESKTOP_KEY") != "" || os.Getenv("Hub_Test_Laptop_Key") != "") {
 		return 1
 	}
 	if os.Args[1] == "+me" {
@@ -105,14 +110,14 @@ func testMailSettings(t *testing.T, mode string) string {
 func TestStartupMailRequiresExplicitValidSettings(t *testing.T) {
 	dir := testMailSettings(t, "")
 	t.Setenv("SESSIONHUB_MAIL_CONFIG", "off")
-	if m, err := loadStartupMail(); m != nil || err != nil {
+	if m, err := startupmail.Load(); m != nil || err != nil {
 		t.Fatal("disabled mail was enabled")
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("APPDATA", dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("SESSIONHUB_MAIL_CONFIG", "")
-	if m, err := loadStartupMail(); m != nil || err != nil {
+	if m, err := startupmail.Load(); m != nil || err != nil {
 		t.Fatal("absent settings must leave email disabled")
 	}
 	root, err := os.UserConfigDir()
@@ -127,7 +132,7 @@ func TestStartupMailRequiresExplicitValidSettings(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "startup-mail.json"), path); err != nil {
 		t.Fatal(err)
 	}
-	if m, err := loadStartupMail(); err != nil || m == nil {
+	if m, err := startupmail.Load(); err != nil || m == nil {
 		t.Fatal("user settings were ignored")
 	}
 	for _, cfg := range []string{
@@ -140,7 +145,7 @@ func TestStartupMailRequiresExplicitValidSettings(t *testing.T) {
 		if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if m, err := loadStartupMail(); m != nil || err == nil {
+		if m, err := startupmail.Load(); m != nil || err == nil {
 			t.Fatalf("invalid settings accepted: %s", cfg)
 		}
 	}
@@ -150,11 +155,11 @@ func TestStartupMailChecksIdentityAndActualSubmission(t *testing.T) {
 	for _, mode := range []string{"expired", "mismatch", "failure", "confirmation", "missing", "rejected", "pending", "flat", "ok"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := testMailSettings(t, mode)
-			m, err := loadStartupMail()
+			m, err := startupmail.Load()
 			if err != nil || m == nil {
 				t.Fatalf("load: %v", err)
 			}
-			err = m.send(context.Background(), "127.0.0.1:1234", false, "SHM-test-code")
+			err = m.Send(context.Background(), "http://127.0.0.1:1234/", false, "SHM-test-code")
 			if (err == nil) != (mode == "ok" || mode == "flat") || (err != nil && (strings.Contains(err.Error(), "private-provider-diagnostic") || strings.Contains(err.Error(), "SHM-"))) {
 				t.Fatalf("missing, incorrect or unsafe submission result for %s", mode)
 			}
@@ -177,6 +182,71 @@ func TestStartupMailChecksIdentityAndActualSubmission(t *testing.T) {
 			}
 			if _, err := os.Stat(string(cwd)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("temporary email left on disk")
+			}
+		})
+	}
+}
+
+func TestStartupMailHTTPSAndProxyCredentials(t *testing.T) {
+	dir := testMailSettings(t, "https")
+	t.Setenv("HUB_TEST_DESKTOP_KEY", "private-desktop")
+	t.Setenv("Hub_Test_Laptop_Key", "private-laptop")
+	m, err := startupmail.Load()
+	if err != nil || m == nil {
+		t.Fatalf("load: %v", err)
+	}
+	const target = "https://192.168.1.10:3220/"
+	if err := m.Send(context.Background(), target, true, "SHM-test-code", "HUB_TEST_DESKTOP_KEY", "HUB_TEST_LAPTOP_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "deliveries"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	if strings.Count(body, "\n"+target+"\n") != 1 || strings.Contains(body, "未加密") || strings.Contains(body, "仅限本机") {
+		t.Fatal("expected a single usable HTTPS address without local HTTP warnings")
+	}
+	for _, want := range []string{"登录密钥", "一次性登录码", "SHM-test-code", "10 分钟", "只能使用一次", "1 小时"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing login instructions: %s", want)
+		}
+	}
+}
+
+func TestStartupMailPersistentLogin(t *testing.T) {
+	const target = "https://192.168.1.10:3220/"
+	const key = "SHK-test-key"
+	for _, mode := range []string{"https", "failure", "confirmation", "mismatch"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := testMailSettings(t, mode)
+			t.Setenv("HUB_TEST_DESKTOP_KEY", key)
+			m, err := startupmail.Load()
+			if err != nil || m == nil {
+				t.Fatalf("load: %v", err)
+			}
+			err = m.SendPersistent(context.Background(), target, true, key, "HUB_TEST_DESKTOP_KEY")
+			if (err == nil) != (mode == "https") {
+				t.Fatal("unexpected persistent login mail result")
+			}
+			if err != nil && (strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "private-provider-diagnostic") || strings.Contains(err.Error(), "revoked")) {
+				t.Fatal("mail failure leaked details or incorrectly claimed to revoke a persistent key")
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "deliveries"))
+			if mode == "mismatch" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("sent a persistent key with an unverified sender")
+				}
+				return
+			}
+			body := string(data)
+			if err != nil || strings.Count(body, "\n"+target+"\n") != 1 || strings.Count(body, key) != 1 || strings.Contains(body, "一次性") {
+				t.Fatal("expected a single address and persistent login key")
+			}
+			for _, want := range []string{"长期登录密钥", "可重复", "不会自动过期", "更换", "7 天", "重启", "重新登录", "请勿转发"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing persistent login instructions: %s", want)
+				}
 			}
 		})
 	}
