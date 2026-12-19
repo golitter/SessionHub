@@ -167,7 +167,7 @@
 
 ## 图片上传
 
-在首条消息前请求 `POST /projects/{id}/images`，续聊前请求 `POST /sessions/{id}/images`。使用与提交消息相同的目标 ID、认证和 JSON 请求头。按顺序拆分一张图片的完整 ASCII data URL，每段最多 768 KiB，最多 8 段。首段示例如下。
+在首条消息前请求 `POST /projects/{id}/images`，续聊前请求 `POST /sessions/{id}/images`。使用与提交消息相同的目标 ID、认证和 JSON 请求头。按顺序拆分一张图片的完整 ASCII data URL，每段最多 768 KiB，最多 48 段。网页默认每段 384 KiB。若统一后端在转发前明确拒收分块（400 对应 `invalid_body` 或 `upload_interrupted`，408 对应 `upload_timeout`，413 对应 `upload_too_large`），网页从上次确认的偏移量改用 64 KiB 分块，将 JSON 编成 UTF-8 字节后提交。本次上传只降一次，未收到回执或回执不匹配时停止上传，不自动提交消息。首段示例如下。
 
 ```json
 {"offset":0,"data":"data:image/png;base64,iVBORw0KGgo"}
