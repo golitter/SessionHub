@@ -2644,8 +2644,12 @@ test("the independent UI can preview examples while its proxy is offline", async
 
 test("a missing conversation bundle offers a reload instead of a blank page", async t => {
   const page = await open(t);
-  await page.route("**/web/assets/Chat-*.js", route => route.abort(), { times: 1 });
+  // The preloader and dynamic import may fetch the same retired hash separately.
+  const chunk = "**/web/assets/Chat-*.js";
+  await page.route(chunk, route => route.fulfill({ status: 404, body: "" }));
   await button(page, "浏览示例").click();
+  await button(page, "重新加载网页").waitFor();
+  await page.unroute(chunk);
   await button(page, "重新加载网页").click();
   await page.getByRole("log").locator("pre").first().waitFor();
   await button(page, "返回登录").click();
@@ -3919,3 +3923,6 @@ test("unified queue during reauthentication keeps monitoring the missing source"
   await page.getByText("历史 global-0").waitFor({ timeout: 3000 });
   assert.equal(await input.inputValue(), "未提交");
 });
+
+require("./image-chat.cjs")({ open, connect, stream, accepted, completed, reply, button });
+require("./stop-chat.cjs")({ open, connect, button });

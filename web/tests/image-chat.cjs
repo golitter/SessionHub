@@ -1,0 +1,138 @@
+// Registered by test-web.cjs so image checks run on both Vite and embedded assets.
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+
+const imageId = "a".repeat(32);
+const screenshot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const bytes = Buffer.from(screenshot.split(",")[1], "base64");
+
+async function transfer(page, type) {
+  await page.locator("#message").evaluate((target, { data, type }) => {
+    const clipboard = new DataTransfer();
+    clipboard.items.add(new File([Uint8Array.from(data)], "截图.png", { type: "image/png" }));
+    const options = { bubbles: true, cancelable: true };
+    target.dispatchEvent(type === "paste"
+      ? new ClipboardEvent(type, { ...options, clipboardData: clipboard })
+      : new DragEvent(type, { ...options, dataTransfer: clipboard }));
+  }, { data: [...bytes], type });
+}
+
+module.exports = function imageChat({ open, connect, stream, accepted, completed, reply, button }) {
+  test("image chat on mobile sends pasted and dropped screenshots as handles and reopens native history", async t => {
+    const page = await open(t, 320);
+    const posts = [], uploads = [];
+    const delivery = Promise.withResolvers();
+    t.after(() => delivery.resolve());
+    await connect(page, "codex", async route => {
+      posts.push(route.request().postDataJSON());
+      await delivery.promise;
+      return stream(route, [
+        accepted, { method: "item/completed", params: { threadId: "A", item: reply("已看图") } }, completed,
+      ]);
+    });
+    await page.route("**/sessions/A/images", route => {
+      const part = route.request().postDataJSON();
+      uploads.push(part);
+      return route.fulfill({ json: { imageId, offset: part.offset + part.data.length } });
+    });
+    await transfer(page, "paste");
+    await button(page, "移除图片 1").waitFor();
+    assert.ok(await button(page, "发送消息").isEnabled());
+    await transfer(page, "drop");
+    await button(page, "移除图片 2").click();
+    await button(page, "放大图片 1").click();
+    const preview = page.locator("dialog img");
+    await preview.evaluate(img => img.decode());
+    assert.equal(await preview.getAttribute("src"), screenshot);
+    await button(page, "关闭").click();
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), 320);
+    assert.equal(uploads.length, 0);
+    await page.locator("#message").fill("看看截图");
+    await button(page, "发送消息").click();
+    await page.locator("#log .image-strip img").waitFor();
+    delivery.resolve();
+    await page.getByText("已看图", { exact: true }).waitFor();
+    assert.deepEqual(uploads, [{ offset: 0, data: screenshot }]);
+    assert.deepEqual(posts, [{ text: "看看截图", imageIds: [imageId] }]);
+    assert.equal(await page.locator("#composer .image-strip").count(), 0);
+    await page.route("**/A/history*", route => route.fulfill({ json: {
+      sessionId: "A", turns: [{ id: "t2", status: "completed", items: [
+        { type: "userMessage", content: [{ type: "image", url: screenshot }] },
+        reply("原生历史已加载"),
+      ] }],
+    } }));
+    await page.reload();
+    await page.getByText("原生历史已加载", { exact: true }).waitFor();
+    await button(page, "放大图片 1").click();
+    await preview.evaluate(img => img.decode());
+    assert.equal(await preview.getAttribute("src"), screenshot);
+  });
+
+  test("image chat failure leaves DSH draft editable and never submits an incomplete image", async t => {
+    const page = await open(t);
+    let sends = 0;
+    await connect(page, "dsh", route => { sends++; return route.abort(); });
+    await page.route("**/A/images", route => route.fulfill({ json: { imageId, offset: 1 } }));
+    await button(page, "添加图片").click();
+    const chooser = page.waitForEvent("filechooser");
+    await button(page, "选择图片").click();
+    await (await chooser).setFiles({ name: "image.png", mimeType: "image/png", buffer: bytes });
+    await button(page, "移除图片 1").waitFor();
+    await page.locator("#message").fill("原始草稿");
+    await button(page, "发送消息").click();
+    await page.getByRole("alert").filter({ hasText: "图片上传失败" }).waitFor();
+    assert.equal(sends, 0);
+    assert.equal(await page.locator("#message").inputValue(), "原始草稿");
+    await button(page, "移除图片 1").click();
+    assert.equal(await page.locator("#composer .image-strip img").count(), 0);
+  });
+
+  test("image chat compresses a large photo and checks multi-part offsets before sending", async t => {
+    const page = await open(t);
+    const uploads = [], posts = [];
+    await connect(page, "codex", route => {
+      posts.push(route.request().postDataJSON());
+      return stream(route, [
+        accepted, { method: "item/completed", params: { threadId: "A", item: reply("已压缩") } }, completed,
+      ]);
+    });
+    await page.route("**/A/images", route => {
+      const part = route.request().postDataJSON();
+      uploads.push(part);
+      return route.fulfill({ json: { imageId, offset: part.offset + part.data.length } });
+    });
+    const sourceSize = await page.locator("#message").evaluate(async target => {
+      // A noisy 1024px PNG exceeds the original-byte threshold and its JPEG spans chunks.
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1024;
+      const ctx = canvas.getContext("2d");
+      const pixels = ctx.createImageData(1024, 1024);
+      let seed = 123456;
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        pixels.data.set([seed >>> 24, seed >>> 16 & 255, seed >>> 8 & 255, 255], i);
+      }
+      ctx.putImageData(pixels, 0, 0);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      const data = new DataTransfer();
+      data.items.add(new File([blob], "photo.png", { type: blob.type }));
+      target.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true }));
+      return blob.size;
+    });
+    assert.ok(sourceSize > 2 * 1024 * 1024);
+    await button(page, "移除图片 1").waitFor();
+    await button(page, "发送消息").click();
+    await page.getByText("已压缩", { exact: true }).waitFor();
+    assert.ok(uploads.length > 1);
+    let offset = 0;
+    for (const part of uploads) {
+      assert.equal(part.imageId, offset ? imageId : undefined);
+      assert.equal(part.offset, offset);
+      assert.ok(part.data.length <= 768 * 1024);
+      offset += part.data.length;
+    }
+    assert.ok(uploads[0].data.startsWith("data:image/jpeg;base64,"));
+    assert.equal(posts.length, 1);
+    assert.deepEqual(posts[0].imageIds, [imageId]);
+  });
+};

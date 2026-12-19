@@ -206,12 +206,38 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
   assert.equal(await input.inputValue(), "");
   await submit(ad, "same machine");
   await select(bc);
+  // Exercise the packaged CSP, authenticated chunk uploads, WebSocket routing
+  // and native image history with the same session ID on three proxies.
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 600;
+    const context = canvas.getContext("2d");
+    const pixels = context.createImageData(600, 600);
+    for (let i = 0; i < pixels.data.length; i += 65536)
+      crypto.getRandomValues(pixels.data.subarray(i, i + 65536));
+    context.putImageData(pixels, 0, 0);
+    return canvas.toDataURL();
+  });
+  assert.ok(image.length > 1024 * 1024);
+  await page.locator('#composer input[type="file"]').first().setInputFiles({
+    name: "screenshot.png", mimeType: "image/png", buffer: Buffer.from(image.split(",")[1], "base64"),
+  });
+  await page.locator("#composer .image-strip img").waitFor();
   await submit(bc, "another machine");
+  assert.equal(saved(bc).same.rows[1][1][0].url, image);
+  assert.equal(fs.existsSync(local(ac, "sessions.json")), false);
+  await Promise.all([page.waitForResponse("**/sessions/*/history"), button("刷新对话").click()]);
+  await page.waitForFunction(() => document.querySelector("#log .image-strip img")?.naturalWidth === 600);
   alpha = await connect(ac);
   await online(3);
   await refresh();
   await select(ac);
   assert.equal(await input.inputValue(), "alpha draft");
+  await input.fill("stop here");
+  await button("发送消息").click();
+  await button("停止生成").click();
+  await page.getByText("已停止生成", { exact: true }).first().waitFor();
+  assert.equal(await input.inputValue(), "stop here");
   await submit(ac, "reconnected");
   await page.reload();
   await page.getByText("AC replied to reconnected").waitFor();
@@ -355,6 +381,6 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
   assert.equal(history.turns[0].items[1].text, "AC replied to disconnect");
   assert.deepEqual(
     saved(ac).same.rows.map((row) => row[0]),
-    ["seed", "reconnected", "disconnect"],
+    ["seed", "stop here", "reconnected", "disconnect"],
   );
 });

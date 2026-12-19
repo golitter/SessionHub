@@ -82,6 +82,12 @@ def codex():
             }
         elif method == "thread/turns/list":
             turns = [turn(n, text) for n, (text, _) in enumerate(sessions[sid]["rows"])]
+            for n, row in enumerate(sessions[sid]["rows"]):
+                if isinstance(row[1], list):
+                    turns[n]["items"][0]["content"].extend(row[1])
+                if row[0] == "stop here":
+                    turns[n].update(status="interrupted", completedAt=100)
+                    turns[n]["items"].pop()
             result = {"data": turns[::-1]}
         elif method in ("thread/start", "thread/resume"):
             if method == "thread/start":
@@ -101,8 +107,16 @@ def codex():
             text = p["input"][0]["text"]
             rows = sessions[sid]["rows"]
             answer = turn(len(rows), text)
-            rows.append([text, None])
+            rows.append([text, p["input"][1:] or None])
             save(sessions)
+            if text == "stop here":
+                emit(id=rid, result={"turn": {"id": answer["id"], "status": "inProgress"}})
+                interrupt = json.loads(sys.stdin.readline())
+                assert interrupt["method"] == "turn/interrupt"
+                assert interrupt["params"] == {"threadId": sid, "turnId": answer["id"]}
+                emit(id=interrupt["id"], result={})
+                emit(method="turn/completed", params={"threadId": sid, "turn": {"id": answer["id"], "status": "interrupted"}})
+                continue
             emit(id=rid, result={"turn": {"id": answer["id"]}})
             if text == "disconnect":
                 # Wait for the proxy to close stdio after accepting the prompt.
