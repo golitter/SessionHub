@@ -11,6 +11,7 @@ import { CopyButton } from "./CopyButton"
 import { Markdown } from "./Markdown"
 import { ImageStrip } from "./ImageAttachments"
 import { MAX_IMAGE_BYTES } from "./images"
+import { OutputCards } from "./OutputDocuments"
 
 function canPreview(url: string | undefined): url is string {
   // History may contain references to files or remote images. Never load those URLs.
@@ -209,6 +210,7 @@ export const HistoryTurn = memo(function HistoryTurn({
           />
         ) : null
       })}
+      {turn.files?.length ? <OutputCards files={turn.files} /> : null}
       {missingOutcome(session, turn) ? (
         <div className="thinking">尚未收到本轮的结束记录</div>
       ) : (

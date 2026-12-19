@@ -11,6 +11,7 @@ import { Welcome } from "./Welcome"
 import { useStream } from "./useStream"
 import { visibleTurn } from "./timeline"
 import { useTurnWindow } from "./useTurnWindow"
+import { OutputDocuments } from "./OutputDocuments"
 import "./turnWindow.css"
 
 interface Props {
@@ -78,8 +79,9 @@ export default function Chat({ choose, input, mobile }: Props) {
           ].filter(visibleTurn),
     [timeline, history, example],
   )
+  const scope = JSON.stringify([current?.proxyId, current?.agent, current?.id])
   const viewport = useTurnWindow({
-    scope: JSON.stringify([current?.proxyId, current?.agent, current?.id]),
+    scope,
     turns,
     preview: !!example,
     cursor: history === "ready" ? timeline.nextCursor : undefined,
@@ -114,59 +116,61 @@ export default function Chat({ choose, input, mobile }: Props) {
 
   return (
     <CopyFeedback>
-      <div
-        id="scroll"
-        ref={viewport.scroll}
-        onScroll={viewport.onScroll}
-        tabIndex={0}
-        onKeyDown={(event) => {
-          // Browser smooth Home/End scrolling may stop midway when measured
-          // row heights change. Jump once, without stealing keys from controls.
-          if (
-            event.target !== event.currentTarget ||
-            event.shiftKey ||
-            event.altKey ||
-            event.metaKey ||
-            event.ctrlKey
-          )
-            return
-          if (event.key === "Home" || event.key === "End") {
-            event.preventDefault()
-            if (event.key === "End") viewport.jump()
-            else event.currentTarget.scrollTop = 0
-          }
-        }}
-      >
-        <div className="column">
-          <Button
-            id="older"
-            variant="plain"
-            disabled={reading || !!sending}
-            onClick={viewport.loadOlder}
-            hidden={history !== "ready" || !timeline.nextCursor}
-          >
-            加载更早的消息
-          </Button>
-          <div id="log" role="log" aria-label="对话内容" aria-live={viewport.away ? "off" : "polite"}>
-            {transcript()}
-            {current && live && (
-              <>
-                <Question text={live.prompt} images={live.images} />
-                {live.upload ? (
-                  <UploadStatus {...live.upload} />
-                ) : (
-                  <Answer
-                    session={current}
-                    text={live.answer}
-                    streaming
-                    progress={live.answer ? "生成中" : live.accepted ? "已接受" : "发送中"}
-                  />
-                )}
-              </>
-            )}
+      <OutputDocuments key={scope} sessionId={current?.id} mobile={mobile} turns={turns}>
+        <div
+          id="scroll"
+          ref={viewport.scroll}
+          onScroll={viewport.onScroll}
+          tabIndex={0}
+          onKeyDown={(event) => {
+            // Browser smooth Home/End scrolling may stop midway when measured
+            // row heights change. Jump once, without stealing keys from controls.
+            if (
+              event.target !== event.currentTarget ||
+              event.shiftKey ||
+              event.altKey ||
+              event.metaKey ||
+              event.ctrlKey
+            )
+              return
+            if (event.key === "Home" || event.key === "End") {
+              event.preventDefault()
+              if (event.key === "End") viewport.jump()
+              else event.currentTarget.scrollTop = 0
+            }
+          }}
+        >
+          <div className="column">
+            <Button
+              id="older"
+              variant="plain"
+              disabled={reading || !!sending}
+              onClick={viewport.loadOlder}
+              hidden={history !== "ready" || !timeline.nextCursor}
+            >
+              加载更早的消息
+            </Button>
+            <div id="log" role="log" aria-label="对话内容" aria-live={viewport.away ? "off" : "polite"}>
+              {transcript()}
+              {current && live && (
+                <>
+                  <Question text={live.prompt} images={live.images} />
+                  {live.upload ? (
+                    <UploadStatus {...live.upload} />
+                  ) : (
+                    <Answer
+                      session={current}
+                      text={live.answer}
+                      streaming
+                      progress={live.answer ? "生成中" : live.accepted ? "已接受" : "发送中"}
+                    />
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      </OutputDocuments>
       {viewport.away && !example && (
         <div className="jump-anchor">
           <IconButton

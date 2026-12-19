@@ -1,7 +1,9 @@
 import { QueryClient, type QueryKey } from "@tanstack/react-query"
+import { decodeOutput } from "./outputFiles"
 import type {
   Cursor,
   HistoryPage,
+  OutputFile,
   ProjectPage,
   SendInput,
   Session,
@@ -125,10 +127,11 @@ export class ProxyClient {
     path: string,
     signal: AbortSignal,
     body?: object,
-    { creation, asBytes }: { creation?: Session; asBytes?: boolean } = {},
+    { creation, asBytes, file }: { creation?: Session; asBytes?: boolean; file?: boolean } = {},
   ) {
     const json = body && JSON.stringify(body)
     const response = await fetch(api + path, {
+      ...(file && { mode: "same-origin", redirect: "error", cache: "no-store" }),
       method: body ? "POST" : "GET",
       signal,
       headers: body ? { ...headers, "Content-Type": "application/json" } : headers,
@@ -144,7 +147,7 @@ export class ProxyClient {
       reason = creation.independent
         ? "无法创建独立工作目录，请检查代理所在机器的目录权限。"
         : "项目目录已变化或暂时不可用，请刷新会话列表核对。"
-    else if (status === 409) reason = "会话被占用。请等当前回复结束，或关闭占用它的应用后重试"
+    else if (status === 409 && !file) reason = "会话被占用。请等当前回复结束，或关闭占用它的应用后重试"
     if (creation && status === 404)
       reason = creation.independent
         ? "此助手暂时无法新建会话，请刷新会话列表后重新选择。"
@@ -196,6 +199,14 @@ export class ProxyClient {
     signal.throwIfAborted()
     if (page.sessionId !== id) throw new Error("会话不匹配，请刷新列表")
     return page
+  }
+
+  async outputFile(sessionId: string, file: OutputFile, signal: AbortSignal) {
+    const path = sessionPath(sessionId) + "/files?id=" + encodeURIComponent(file.id)
+    const response = await this.request(path, signal, undefined, { file: true })
+    const payload = await response.json()
+    signal.throwIfAborted()
+    return decodeOutput(payload, sessionId, file)
   }
 
   async uploadImages(

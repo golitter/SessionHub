@@ -1,4 +1,5 @@
 import type { Cursor, HistoryPage, SendInput, Session, Turn } from "@/api/types"
+import { outputMetadata, sameFile } from "@/api/outputFiles"
 
 // Native history is newest first. Locally completed turns stay separate
 // until a contiguous page from the native reader confirms their position.
@@ -78,7 +79,12 @@ export function keepCompleted(session: Session, previous: Timeline, turns: Turn[
       !turn.items?.some((item) => item.type === "agentMessage" && item.text)
     )
       return prior
-    return prior && prior.status === "completed" && provisionalOutcome(session, turn) ? prior : turn
+    if (prior && prior.status === "completed" && provisionalOutcome(session, turn)) {
+      // Native history can already confirm the output files even when its
+      // completion marker lags behind the streamed reply.
+      return turn.files || prior.files ? { ...prior, files: outputMetadata(turn.files) } : prior
+    }
+    return turn
   })
 }
 
@@ -103,7 +109,16 @@ function messages(turn: Turn): Turn {
               },
         ),
     }))
-  return { id, status, completedAt, errorCode, error, items, imagePage: turn.imagePage }
+  return {
+    id,
+    status,
+    completedAt,
+    errorCode,
+    error,
+    items,
+    imagePage: turn.imagePage,
+    files: outputMetadata(turn.files),
+  }
 }
 
 function unseen(turns: Turn[], ids: Set<string>) {
@@ -126,6 +141,8 @@ function sameTurn(a: Turn, b: Turn) {
     a.completedAt !== b.completedAt ||
     a.errorCode !== b.errorCode ||
     a.error?.message !== b.error?.message ||
+    a.files?.length !== b.files?.length ||
+    a.files?.some((file, i) => !sameFile(file, b.files![i])) ||
     a.items?.length !== b.items?.length
   )
     return false
@@ -375,6 +392,7 @@ export async function mergeRecent(
 
 export function visibleTurn(turn: Turn) {
   return (
+    !!turn.files?.length ||
     (turn.status && turn.status !== "completed") ||
     turn.items?.some(
       (item) => item.type === "userMessage" || (item.type === "agentMessage" && item.text),

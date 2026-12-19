@@ -19,10 +19,10 @@ export function foregroundSync({ enabled, interval, refresh, status }: Options) 
     task = undefined
     failures = 0
   }
-  function schedule() {
+  function schedule(firstDelay?: number) {
     if (!enabled() || document.hidden) return stop()
     if (timer || task) return
-    const delay = failures ? Math.min(60000, 8000 * 2 ** failures) : interval()
+    const delay = failures ? Math.min(60000, 8000 * 2 ** failures) : (firstDelay ?? interval())
     timer = setTimeout(() => run(false), delay)
   }
   async function run(immediate: boolean) {

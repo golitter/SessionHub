@@ -79,7 +79,15 @@ export interface ImagePage {
   layout: string
 }
 
+export interface OutputFile {
+  id: string
+  name: string
+  size: number
+  kind: "markdown" | "pdf" | "code" | "text"
+}
+
 export interface Turn {
+  files?: OutputFile[]
   imagePage?: ImagePage
   localStop?: boolean
   id?: string

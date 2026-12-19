@@ -525,11 +525,16 @@ export class Workspace {
       repo: this.repo,
       outbox: this.outbox,
     }
+    let wroteReply = false
     try {
       const notice = live
         ? await sendMessage(delivery, live, (session) => this.set({ current: session }))
         : await enqueue(delivery, offer!)
-      if (this.sendTask === task) this.set({ notice })
+      if (this.sendTask === task) {
+        const selected = this.view.current
+        wroteReply = !!live && !notice && !!selected && !this.outbox.draft(selected.id)
+        this.set({ notice })
+      }
     } catch (error) {
       if (this.sendTask === task) this.set({ notice: failure(error) })
     } finally {
@@ -538,7 +543,9 @@ export class Workspace {
         this.sendTask = undefined
         this.set({ sending: undefined, stop: undefined })
         this.scheduleQueue()
-        this.sync.schedule()
+        // Only native history can attest to output files. Bring the next
+        // cancellable compact poll forward once after a successful stream.
+        this.sync.schedule(wroteReply ? 500 : undefined)
       }
     }
   }

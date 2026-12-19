@@ -1,4 +1,5 @@
 import { Copy } from "lucide-react"
+import { createPortal } from "react-dom"
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 
@@ -13,12 +14,16 @@ export function CopyFeedback({ children }: { children: ReactNode }) {
     setMessage(text)
     timer.current = setTimeout(() => setMessage(""), 1700)
   }
+  const toast = (
+    <div id="toast" role="status">
+      {message}
+    </div>
+  )
+  const drawer = message && document.querySelector("dialog.output-drawer[open]")
   return (
     <Feedback value={show}>
       {children}
-      <div id="toast" role="status">
-        {message}
-      </div>
+      {drawer ? createPortal(toast, drawer) : toast}
     </Feedback>
   )
 }
@@ -31,7 +36,8 @@ function copySelection(text: string) {
   field.className = "copy-source"
   field.readOnly = true
   field.value = text
-  document.body.append(field)
+  const parent = focus?.closest("dialog") ?? document.body
+  parent.append(field)
   try {
     field.focus({ preventScroll: true })
     field.select()
@@ -42,9 +48,17 @@ function copySelection(text: string) {
   }
 }
 
-export function CopyButton({ text, code = false }: { text: string; code?: boolean }) {
+export function CopyButton({
+  text,
+  code = false,
+  title,
+}: {
+  text: string
+  code?: boolean
+  title?: string
+}) {
   const show = useContext(Feedback)
-  const label = code ? "复制代码" : "复制回复"
+  const label = title ?? (code ? "复制代码" : "复制回复")
   async function copy() {
     try {
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text)
