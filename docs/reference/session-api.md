@@ -35,7 +35,7 @@
 | `agent` | `codex` 或 `dsh`，须与本机进程一致。 |
 | `tokenEnv` | 后端读取连接令牌的环境变量名。仅含 ASCII 字母、数字、下划线，不能以数字开头。配置文件中只填变量名。 |
 
-[连接入口](../../server/internal/gateway/gateway.go)为 `GET /api/v1/connect/{proxyId}/{agent}` 的 WebSocket 升级，使用该来源专用的 Bearer 令牌。认证失败返回 `401`，已有同一来源在线时新连接返回 `409`。连接成功后每 20 秒进行心跳检查，65 秒没有收到对端心跳或应答会关闭连接。本机代理按 1 至 30 秒退避重连。后端只转发[六个业务操作](../../internal/bridge/bridge.go)，不转发浏览器凭据。一次请求只走一个连接，断线后不会在新连接上重放。
+[连接入口](../../server/internal/gateway/gateway.go)为 `GET /api/v1/connect/{proxyId}/{agent}` 的 WebSocket 升级，使用该来源专用的 Bearer 令牌。认证失败返回 `401`，已有同一来源在线时新连接返回 `409`。连接成功后每 20 秒进行心跳检查，65 秒没有收到对端心跳或应答会关闭连接。本机代理按 1 至 30 秒退避重连。后端只转发[明确允许的业务操作](../../internal/bridge/bridge.go)，不转发浏览器凭据。一次请求只走一个连接，断线后不会在新连接上重放。
 
 - 统一入口的 `GET /projects` 和 `GET /sessions` 附加 `proxies` 数组。每项有 `proxyId`、`name`、`agent`、`online`、可选的 `lastConnectedAt`（Unix 秒）与本次读取的 `error`。离线和无代理都可返回 HTTP 200。并发读取最多等 5 秒，单个来源失败时返回其余结果。在线只表示连接已建立。
 - 助手、项目、会话和 `session.created` 另带 `proxyId`、`proxyName`、`nativeId`。后端按代理、助手、资源类型和原生 ID 生成稳定的全局 ID。助手的新建标识和列表的 `historyProjectId` 都按项目资源编码。后续请求使用返回的全局 ID，不解析、不拼接。历史、排队回执和事件中的 `sessionId` 以及事件的 `params.threadId` 使用全局会话 ID。`turnId`、`requestId` 和 `queueId` 保留原值。历史按需读取，后端数据库不保存会话正文或令牌。
@@ -84,7 +84,7 @@
 | 历史项目“＋” | `GET /sessions` 中的 `sessions[].historyProjectId` | 代理重新查询未按目录筛选的原生列表，核对普通会话和当前目录。代理重启后应重新获取列表。 |
 | 配置项目“＋” | `GET /projects` 中的 `projects[].id` | 代理核对目录仍是启动时指定的目录。相同来源和路径同时存在配置和历史记录时，网页优先使用配置。 |
 
-使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，只接受非空白 `text`。不传查询参数、路径、原会话 ID 或 `requestId`。
+使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，可传 `text` 和[图片标识](#图片上传)。不含图片时必须提供非空白文本。不传查询参数、路径、原会话 ID 或 `requestId`。
 
 ```json
 {"text":"检查项目结构"}
@@ -114,7 +114,7 @@
 | --- | --- |
 | `cwd` | 省略时不按目录筛选。相对路径按代理进程的工作目录解析，远程调用建议传代理电脑上的绝对路径。 |
 | `limit` | 省略或为空时默认 25。HTTP 层接受 1 至 2147483647 的十进制整数。列表按会话计数，历史按轮次计数。 |
-| `view` | 仅用于历史。省略时保留现有轮次结构。`view=messages` 返回轮次 ID、状态、结束时间、错误摘要、用户和助手文字及相关回执 ID，省去工具输出及图片。其他非空值返回 `400`。 |
+| `view` | 仅用于历史。省略时保留现有轮次结构。`view=messages` 返回轮次 ID、状态、结束时间、错误摘要、用户和助手文字及相关回执 ID，保留图片类型标记，省去工具输出及图片数据。其他非空值返回 `400`。 |
 | `cursor` | 首页省略。翻页时保留原筛选条件，将同一接口上页的 `nextCursor` 原样作为查询参数值进行 URL 编码。返回 `null` 表示已到末页。列表和历史的游标不可混用。 |
 
 列表项格式如下。时间戳 `updatedAt` 的单位是秒。DSH 切换工作目录后，`cwd` 是当前目录，`originalCwd` 表示不同的创建目录。代理按创建目录识别 DSH 独立会话。独立会话带 `independent: true`，不提供 `historyProjectId`。可在原目录新建的普通历史会话会返回 `historyProjectId`。只读、待升级、保留目录和目录失效的历史记录不会提供该标识。
@@ -141,7 +141,7 @@
 
 - Codex 的列表项、`session.created` 和 `turn.accepted` 在可用时带有只读的 `model`（模型标识）和 `reasoningEffort`（推理强度，如 `high`）。它们来自当前或最近持久化的会话配置，未知时省略。`modelProvider` 仅标识供应商。创建和发送请求均不接受模型或强度参数。
 - Codex 返回原始轮次。列表请求限定来源为 `cli`、`vscode`、`exec` 和 `appServer`，以更新时间排序。
-- DSH 列表由代理按当前目录筛选后分页。历史由代理跨事件页拼成轮次，只保留用户和助手的文本。用户消息的 `requestId` 来自 DSH 记录，可用于核对重试。分支继承的父会话消息可以阅读，但不能作为本分支的发送回执。
+- DSH 列表由代理按当前目录筛选后分页。历史由代理跨事件页拼成轮次，保留用户和助手文本及可用的用户图片。用户消息的 `requestId` 来自 DSH 记录，可用于核对重试。分支继承的父会话消息可以阅读，但不能作为本分支的发送回执。
 - DSH 列表项按需返回三个布尔字段，值为假时省略。`blank` 表示空白会话，`readOnly` 表示只读子会话，`requiresMigration` 表示需先在 DSH 中完成格式升级。子会话与待升级会话都不能直接发送。读取子会话仍传它自己的 ID，代理从 DSH 列表查找直接父会话。普通分支不受子会话限制。
 - DSH 列表中的 `modelProvider`、`model` 和 `reasoningEffort` 取自上次使用记录，不能据此指定下一轮配置。列表可能只有缓存摘要。读取非空历史首页时，代理最多再等 1 秒查询原生记录，在响应顶层补充可用字段。查询失败不影响历史返回。指定 `view=messages` 或非空 `cursor` 时跳过补查。
 - DSH 列表项和历史首页中的可选整数 `modelSeq` 来自原生 `sequenced` 记录的 `asOfSeq`。只在同一连接的同一会话内比较，序号较大的模型记录较新。缓存摘要省略此字段。合并时用同一份记录更新模型、供应商和推理强度。新记录未指定强度时清除旧值。
@@ -165,9 +165,23 @@
 }
 ```
 
+## 图片上传
+
+在首条消息前请求 `POST /projects/{id}/images`，续聊前请求 `POST /sessions/{id}/images`。使用与提交消息相同的目标 ID、认证和 JSON 请求头。按顺序拆分一张图片的完整 ASCII data URL，每段最多 768 KiB，最多 8 段。首段示例如下。
+
+```json
+{"offset":0,"data":"data:image/png;base64,iVBORw0KGgo"}
+```
+
+成功返回 HTTP 200、随机 `imageId` 和已接收的字节数 `offset`。后续每段携带上次返回的两个字段及本段 `data`。第一段起 5 分钟内用 `imageIds` 数组按图片顺序提交消息。代理按项目或会话隔离暂存，进程重启后失效。单个代理最多暂存 128 个上传、32 MiB 编码数据。标识只供一次提交，提交失败后重新上传。DSH 重试同一请求时保持原 `requestId`、文本、图片内容与顺序。不能向排队接口附图。
+
+每条消息最多 4 张 JPEG、PNG 或 WebP。每张解码后文件最多 2 MiB，总计最多 4 MiB，每边最多 8192 像素，像素总数每张最多 16777216。仅有图片时补充文本“请查看图片。”。代理在提交前验证格式与像素，不接受远端 URL 或本地路径。
+
+完整历史的用户消息可含 `type=image`，可预览时附带 `url`。DSH 每页最多尝试读取 64 个引用，预算为 8 MiB 和 3 秒，读不到的图片保留占位。Codex 多轮历史超过 24 MiB 时会减小页长重新读取，以实际返回的游标翻页。单轮不能拆分。
+
 ## 直接发送
 
-`POST /sessions/{id}/messages` 和下文的 `POST /sessions/{id}/queue` 均要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，只接受 `text` 和 `requestId` 两个字段。`text` 必填，不能全是空白。以下直接发送请求会向原会话追加消息，可能消耗模型额度。
+`POST /sessions/{id}/messages` 和下文的 `POST /sessions/{id}/queue` 均要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，支持 `text` 和 `requestId`。仅直接发送支持附加 `imageIds`，不含图片时 `text` 必须有非空白字符。以下直接发送请求会向原会话追加消息，可能消耗模型额度。
 
 ```json
 {"text":"继续检查分页测试"}
@@ -203,9 +217,15 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 
 Codex 的 `turn/start` 可能在代理取得轮次 ID 前已经执行。此时 HTTP `502`、`504` 或新建会话后的 `turn.error` 都可能意味着结果未知。网页保留输入，等待用户核对。已收到 `session.created` 时，重试仍使用该事件返回的会话 ID。
 
+## 停止生成
+
+直接发送返回的 `turn.accepted` 可能包含临时 `stopToken`。在原流仍有效时，向 `POST /sessions/{id}/stop` 提交 JSON。使用原回执中的 `sessionId`，新建时使用刚创建的会话。请求体最多 4096 字节，包含 `stopToken` 和恰好一个标识，Codex 用 `turnId`，DSH 用 `requestId`。不要记录、持久化或跨页面共享停止令牌。
+
+收到 HTTP 202 和 `accepted:true` 后继续等待原流的终态。Codex 对指定轮次执行 `turn/interrupt`。DSH 的 `session/cancel` 按会话生效，代理先核对活动轮次、消息、事件游标和队列。原生接口不提供按轮次原子取消。无法核实、重复请求或令牌已失效时可能返回 409。请求中断时查询原生历史，切勿自动重发或假定已停止。
+
 ## Codex 占用与排队
 
-Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../../README.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，`/messages` 返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。共享模式在恢复前和恢复后检查状态。读到 `systemError` 时，会在同一连接查询最新一轮的状态。只有该轮有 ID 且确认为 `failed`，才允许继续当前手动发送，不会重发上一轮。若无法确认空闲则暂停直接发送。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
+Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../../README.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，纯文本 `/messages` 返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。共享模式在恢复前和恢复后检查状态。读到 `systemError` 时，会在同一连接查询最新一轮的状态。只有该轮有 ID 且确认为 `failed`，才允许继续当前手动发送，不会重发上一轮。若无法确认空闲则暂停直接发送。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
 
 ```json
 {"code":"active_writer","error":"…","requestId":"confirmation-a"}

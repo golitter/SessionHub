@@ -45,6 +45,9 @@ DSH 的[历史首页](../../local-proxy/internal/dsh/history.go)能补充上次�
 
 ## 发送与同步
 
+- [图片输入](../../web/src/features/chat/useImageInput.ts)在浏览器内处理缩略图和压缩。[请求客户端](../../web/src/api/client.ts)分块发往[目标代理](../../local-proxy/internal/httpapi/images.go)，所有图片上传成功后才提交消息。切换图片会使原 DSH 重试标识失效。前台轮询用同轮历史恢复图片标记，新出现的图片触发完整页读取。
+- [停止回执](../../local-proxy/internal/httpapi/stop.go)只在原请求期间生效。按钮等待原生结果，关闭浏览器不等同于请求停止。
+
 - [发送流程](../../web/src/features/chat/delivery.ts)由用户提交触发。首条消息按所选新建标识发送。`session.created` 必须确认来源、独立会话标记和非空目录，项目会话还要求目录与草稿一致。确认后切换到返回的会话 ID。[流式读取](../../web/src/api/stream.ts)按行解析 NDJSON，核对事件中的会话 ID、轮次 ID 和 DSH 请求 ID。标识冲突时停止读取，保留输入供用户核对。`turn.accepted` 返回的工作目录会立即反映在页面上。模型与推理强度只读展示。
 - [回执核对](../../web/src/features/chat/outbox.ts)按当前会话查找匹配的用户消息。Codex 直发核对 `turnId` 和发送时的原文，编辑输入不会取消核对或解除重发限制。排队核对 `clientId` 和原文，点击入队时就将请求 ID 与即将过期的排队选项分开保存。DSH 保留原请求 ID 供原文重试。输入经过编辑后，即使改回原文，旧回执也不会清空新输入。新建结果未知时，清空输入或切换会话均保留项目的确认提示。
 - [前台同步](../../web/src/features/sessions/sync.ts)负责轮询、暂停和退避。切换会话、发送或手动读取会取消旧的后台请求。自动更新只读历史和列表，不会重发消息。遇到 Codex 写入占用时，需要用户明确确认才能入队。网页收到排队选项后计时 5 分钟，返回前台或提交时也检查有效期。同源标签页在发起直发时通过 BroadcastChannel 通知会话 ID。收到通知的页面收起旧选项并忽略旧请求迟到的排队确认。最终有效性由[代理](../../local-proxy/internal/httpapi/queue.go)判断。
@@ -53,7 +56,7 @@ DSH 的[历史首页](../../local-proxy/internal/dsh/history.go)能补充上次�
 
 ## 阅读和复制
 
-- [对话视图](../../web/src/features/chat/Chat.tsx)在更新时比较当前滚动位置和更新前的底部位置。读者停留在底部附近时跟随新回复。加载旧消息时，用新增的高度调整当下的滚动位置，保留等待期间的滚动。
+- [对话视图](../../web/src/features/chat/Chat.tsx)在更新时比较当前滚动位置和更新前的底部位置。读者停留在底部附近时跟随新回复。[虚拟滚动](../../web/src/features/chat/useTurnWindow.ts)在超过 20 轮时动态测量高度，保留视口中的轮次并向上下各多渲染 4 轮，在加载旧页和图片时用可见轮次的位置修正滚动。当前标签页在内存中最多记住 50 个会话的阅读位置。切回会话时，若目标轮次仍在缓存中，就恢复原位置。刷新页面会清除这些位置。
 - [消息组件](../../web/src/features/chat/Message.tsx)以纯文本展示正在接收的回复。流式接收结束后和读取历史时，助手消息使用 [Markdown 渲染](../../web/src/features/chat/Markdown.tsx)。解析表格前先处理[公式和行内代码](../../web/src/features/chat/literals.ts)。原始 HTML 中的公式恢复为源码，引用式链接和图片的地址定义在原位置保留。复制代码时使用解析后的代码块内容，去除引用或列表前缀并保留代码本身的缩进。复制整条回复时保留原始 Markdown。
 
 ## 统一后端的会话定位

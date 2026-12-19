@@ -57,6 +57,7 @@ pnpm --dir web build
 go build -o "$work/sessionhub" ./local-proxy/cmd/sessionhub
 pnpm --dir web test:e2e "$work/sessionhub"
 pnpm --dir web test:dev "$work/sessionhub"
+node web/tests/long-chat.cjs
 ```
 
 - `build` 先进行 TypeScript 检查，再把静态文件写入 `web/static/dist/`。每次修改前端后都要重新构建并编译 Go 程序，才能通过可执行文件验收新版。
@@ -69,6 +70,20 @@ pnpm --dir web test:dev "$work/sessionhub"
 node --test-name-pattern='DSH|Codex|queue|delivery|examples|incomplete native|dropped|uncertain|late direct|raw HTML' \
   web/tests/test-web.cjs "$work/sessionhub"
 ```
+
+### 长会话、图片和停止生成
+
+[长会话脚本](../../web/tests/long-chat.cjs)在 Vite 下模拟历史分页和流式回复。预期移动端加载 500 轮历史时，页面同时挂载的消息节点少于 60 个。聚焦消息区后按 Home 可以回到开头。在 1000 轮会话中途切换到别处再返回，应恢复到离开时的轮次。向上翻页、图片延迟加载和后台新消息都不应把读者拉到底部。
+
+内嵌版浏览器测试包含[图片发送](../../web/tests/image-chat.cjs)和[停止生成](../../web/tests/stop-chat.cjs)。要同时验证原生协议，在已安装 Codex、DSH 的 Linux 环境从仓库根目录运行以下命令。若程序不在 PATH 中，将对应的命令替换为可执行文件的绝对路径。
+
+```sh
+SESSIONHUB_TEST_CODEX_SOCKET="$(command -v codex)" SESSIONHUB_TEST_DSH="$(command -v dsh)" \
+  go test -count=1 -race -v ./local-proxy/internal/codex ./local-proxy/internal/dsh \
+  -run 'TestNativeStop|TestSharedSocketNative|TestWebHostImageRoundTrip'
+```
+
+测试使用临时目录和回环模拟模型。预期两个助手都能确认原生停止并读回图片。检查四个用例均显示 PASS，缺少程序而跳过的用例不计入验收。
 
 ### 助手图标
 
