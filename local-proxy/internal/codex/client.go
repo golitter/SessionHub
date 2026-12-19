@@ -47,7 +47,7 @@ type received struct {
 }
 
 // Each operation owns one App Server connection. A turn interrupt may
-// overlap an automatic decline on that connection.
+// overlap an approval response on that connection.
 type client struct {
 	writeMu sync.Mutex
 	socket  *websocket.Conn
@@ -257,6 +257,10 @@ func (c *client) write(ctx context.Context, msg message) error {
 }
 
 func (c *client) next(ctx context.Context) (message, error) {
+	return c.read(ctx, false)
+}
+
+func (c *client) read(ctx context.Context, interactive bool) (message, error) {
 	if c.socket != nil {
 		// Shared server requests must wait for the confirmed thread and turn
 		// IDs. The stdio path below can decline requests immediately.
@@ -279,7 +283,7 @@ func (c *client) next(ctx context.Context) (message, error) {
 				return message{}, fmt.Errorf("read Codex App Server: %w", item.err)
 			}
 			msg := item.message
-			if msg.Method == "" || len(msg.ID) == 0 {
+			if interactive || msg.Method == "" || len(msg.ID) == 0 {
 				return msg, nil
 			}
 			if err := c.decline(ctx, msg); err != nil {
@@ -292,12 +296,12 @@ func (c *client) next(ctx context.Context) (message, error) {
 func (c *client) decline(ctx context.Context, msg message) error {
 	reply := message{ID: msg.ID}
 	switch msg.Method {
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+	case commandApproval, fileApproval:
 		reply.Result = json.RawMessage(`{"decision":"decline"}`)
-	case "item/permissions/requestApproval":
+	case permissionApproval:
 		reply.Result = json.RawMessage(`{"permissions":{},"scope":"turn"}`)
 	default:
-		reply.Error = &rpcError{Code: -32601, Message: "Interactive Codex requests are unavailable in this SessionHub prototype."}
+		reply.Error = &rpcError{Code: -32601, Message: "Unsupported Codex request."}
 	}
 	return c.write(ctx, reply)
 }

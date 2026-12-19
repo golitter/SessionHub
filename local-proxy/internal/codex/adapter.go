@@ -174,9 +174,25 @@ func (a Adapter) StartSession(ctx context.Context, cwd, text string, emit func(s
 	}
 	defer connection.close()
 
-	var created openedThread
-	if err := connection.call(ctx, "thread/start", map[string]string{"cwd": cwd}, &created, nil); err != nil {
+	params := map[string]string{"cwd": cwd}
+	if session.ApprovalsEnabled(ctx) {
+		params["sandbox"] = "workspace-write"
+		params["approvalPolicy"] = "on-request"
+		params["approvalsReviewer"] = "user"
+	}
+	var created struct {
+		openedThread
+		Sandbox           struct{ Type string }
+		ApprovalsReviewer string
+	}
+	if err := connection.call(ctx, "thread/start", params, &created, nil); err != nil {
 		return err
+	}
+	// Do not submit any input if the server substituted a broader policy
+	// or routed review elsewhere. Stricter read-only workspaces are fine.
+	if session.ApprovalsEnabled(ctx) && (created.ApprovalsReviewer != "user" ||
+		(created.Sandbox.Type != "workspaceWrite" && created.Sandbox.Type != "readOnly")) {
+		return errors.New("Codex did not confirm a restricted sandbox and manual approvals")
 	}
 	if strings.TrimSpace(created.Thread.ID) == "" {
 		return errors.New("Codex did not return a new session ID")
@@ -274,13 +290,20 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 	defer close(stop.reply)
 	turnCtx, end := context.WithCancel(ctx)
 	defer end()
+	promptCtx, disablePrompts := context.WithCancel(turnCtx)
+	defer disablePrompts()
 	if started.Turn.Status == "inProgress" && (connection.socket == nil || stop.clientID != "") {
 		accepted.Stop = func(stopCtx context.Context) error {
+			disablePrompts()
 			return stop.stop(stopCtx, turnCtx, connection, sessionID, started.Turn.ID)
 		}
 	}
 	if err := emit(accepted); err != nil {
 		return err
+	}
+	if session.ApprovalsEnabled(ctx) && accepted.Stop != nil {
+		stream := approvalStream{client: connection, stop: stop, threadID: sessionID, turnID: started.Turn.ID, cwd: target.Cwd, queued: early}
+		return stream.run(turnCtx, promptCtx, emit)
 	}
 	for {
 		if err := ctx.Err(); err != nil {

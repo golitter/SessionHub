@@ -259,14 +259,14 @@ func hasUserImage(t *testing.T, raw json.RawMessage, dataURL string) bool {
 	return false
 }
 
-func nativeSocket(t *testing.T, ctx context.Context, exe, model string) (Adapter, string) {
+func nativeProject(t *testing.T, model string) (string, string) {
 	t.Helper()
 	root, err := os.MkdirTemp("", "sh-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
-	home, project, path := filepath.Join(root, "data"), filepath.Join(root, "project"), filepath.Join(root, "socket")
+	home, project := filepath.Join(root, "data"), filepath.Join(root, "project")
 	tmp := filepath.Join(root, "tmp")
 	for _, dir := range []string{home, project, tmp} {
 		if err := os.Mkdir(dir, 0700); err != nil {
@@ -286,6 +286,13 @@ env_key = "SESSIONHUB_LOCAL_FIXTURE"
 		t.Fatal(err)
 	}
 	t.Setenv("CODEX_HOME", home)
+	return root, project
+}
+
+func nativeSocket(t *testing.T, ctx context.Context, exe, model string) (Adapter, string) {
+	t.Helper()
+	root, project := nativeProject(t, model)
+	home, path, tmp := filepath.Join(root, "data"), filepath.Join(root, "socket"), filepath.Join(root, "tmp")
 	cmd := exec.CommandContext(ctx, exe, "app-server", "--listen", "unix://"+path)
 	cmd.Dir = project
 	cmd.Stderr = os.Stderr

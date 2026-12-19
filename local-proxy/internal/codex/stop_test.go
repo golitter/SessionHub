@@ -14,6 +14,27 @@ import (
 	"sessionhub/local-proxy/internal/session"
 )
 
+type stopWriter func()
+
+func (write stopWriter) Write(p []byte) (int, error) {
+	write()
+	return len(p), nil
+}
+func (stopWriter) Close() error { return nil }
+
+func TestStopKeepsReceiptWhenTurnEndsDuringWrite(t *testing.T) {
+	turnCtx, end := context.WithCancel(context.Background())
+	defer end()
+	stop := newInterrupt(false)
+	connection := &client{cancel: end, stdin: stopWriter(func() {
+		stop.receive(message{ID: json.RawMessage(interruptID), Result: json.RawMessage("{}")})
+		end()
+	})}
+	if err := stop.stop(context.Background(), turnCtx, connection, "t", "u"); err != nil {
+		t.Fatalf("lost confirmed stop when terminal event followed immediately: %v", err)
+	}
+}
+
 func TestStopUsesOriginalCodexConnection(t *testing.T) {
 	for _, mode := range []string{"ack", "terminal-first", "refused", "steered", "switched"} {
 		t.Run(mode, func(t *testing.T) {

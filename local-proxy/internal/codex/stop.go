@@ -97,18 +97,26 @@ func (i *interrupt) call(ctx, turnCtx context.Context, c *client, id, method str
 	// An aborted stop HTTP request must not close the original turn stream.
 	writeCtx, cancel := context.WithTimeout(turnCtx, 5*time.Second)
 	defer cancel()
+	var msg message
 	if err := c.write(writeCtx, message{Method: method, ID: json.RawMessage(id), Params: params}); err != nil {
-		return nil, err
-	}
-	select {
-	case msg, ok := <-i.reply:
-		if !ok || string(msg.ID) != id || msg.Error != nil {
-			return nil, errors.New("Codex did not confirm interruption")
+		// The native reader can receive the acknowledgement and the
+		// terminal event before the writer resumes. Preserve that receipt.
+		select {
+		case msg = <-i.reply:
+		default:
+			return nil, err
 		}
-		return msg.Result, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	} else {
+		select {
+		case msg = <-i.reply:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
+	if string(msg.ID) != id || msg.Error != nil {
+		return nil, errors.New("Codex did not confirm interruption")
+	}
+	return msg.Result, nil
 }
 
 func (i *interrupt) receive(msg message) bool {
