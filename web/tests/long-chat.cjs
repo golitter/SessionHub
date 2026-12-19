@@ -122,7 +122,7 @@ test("scrolling up loads one older page and preserves movement while waiting, in
   });
   assert.equal(reads, 0);
   const scroll = page.locator("#scroll");
-  const request = page.waitForRequest("**/A/history?cursor=previous", { timeout: 1800 });
+  const request = page.waitForRequest("**/A/history?cursor=previous&view=messages", { timeout: 1800 });
   await scroll.evaluate(el => { el.scrollTop = 30; });
   await request;
   await scroll.evaluate(el => { el.scrollTop = 700; });
@@ -169,7 +169,7 @@ test("failed automatic pagination waits for a retry, then switching cancels a de
   await page.locator("#scroll").evaluate(el => { el.scrollTop = 0; });
   await page.getByText("旧页暂时不可用").waitFor({ timeout: 1800 });
   assert.equal(reads, 1);
-  const request = page.waitForRequest("**/A/history?cursor=retry");
+  const request = page.waitForRequest("**/A/history?cursor=retry&view=messages");
   await page.getByRole("button", { name: "加载更早的消息" }).click();
   await request;
   await page.getByText("会话 B", { exact: true }).click();

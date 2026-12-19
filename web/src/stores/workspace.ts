@@ -332,7 +332,7 @@ export class Workspace {
         !running(current, this.repo.timeline(current))
       ) {
         const page = await withReadBudget(signal, 3000, (child) =>
-          this.repo.api.history(current.id, child, undefined, 1),
+          this.repo.api.history(current.id, child, undefined, 1, true, "model"),
         ).catch(() => undefined)
         signal.throwIfAborted()
         if (page?.model) this.applyModel(selected, page)

@@ -244,7 +244,7 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
   assert.ok(parts.slice(2).every(p => p.size <= 64 * 1024));
   assert.equal(saved(bc).same.rows[1][1][0].url, image);
   assert.equal(fs.existsSync(local(ac, "sessions.json")), false);
-  await Promise.all([page.waitForResponse("**/sessions/*/history"), button("刷新对话").click()]);
+  await Promise.all([page.waitForResponse("**/sessions/*/history?view=messages"), button("刷新对话").click()]);
   await page.waitForFunction(() => document.querySelector("#log .image-strip img")?.naturalWidth === 600);
   alpha = await connect(ac);
   await online(3);

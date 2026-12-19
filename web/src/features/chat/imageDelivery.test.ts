@@ -6,7 +6,7 @@ import type { Session } from "@/api/types"
 
 const session: Session = { agent: "codex", id: "a", cwd: "/work", title: "" }
 const url = "data:image/png;base64,AAAA"
-it("restores image markers after compact polls without fetching the full page again", async () => {
+it("reads only compact pages and leaves image loading to visible turns", async () => {
   const repo = new Repository()
   const history = vi
     .spyOn(repo.api, "history")
@@ -20,11 +20,12 @@ it("restores image markers after compact polls without fetching the full page ag
         },
       ],
     }))
-  for (let i = 0; i < 2; i++) {
-    await repo.history(session, new AbortController().signal, "sync")
-    expect(repo.timeline(session).turns[0].items?.[0].content?.[0].url).toBe(url)
+  for (const mode of ["initial", "sync", "reload"] as const) {
+    await repo.history(session, new AbortController().signal, mode)
+    expect(repo.timeline(session).turns[0].items?.[0].content?.[0].url).toBeUndefined()
   }
   expect(history).toHaveBeenCalledTimes(3)
+  expect(history.mock.calls.every((call) => call[4] === true)).toBe(true)
 })
 it("does not submit a partial upload or lose the original draft", async () => {
   const repo = new Repository()

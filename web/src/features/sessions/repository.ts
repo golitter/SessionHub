@@ -34,6 +34,16 @@ function userImages(turn: Turn) {
   )
 }
 
+function imageLayout(turn: Turn) {
+  return (turn.items ?? [])
+    .filter((item) => item.type === "userMessage")
+    .map((item) => [
+      item.requestId,
+      item.clientId,
+      item.content?.filter((part) => part.type === "image").length ?? 0,
+    ])
+}
+
 function needsLookup(session: Session | undefined, config: ProjectPage) {
   return (
     !session?.projectId ||
@@ -119,25 +129,53 @@ export class Repository {
     let selection: RecordedModel | undefined
     await this.api.read(this.api.historyKey(session), signal, async () => {
       const limit = sync || mode === "queue" ? 3 : undefined
-      // Compact polls carry image markers only. Reuse the full native turn's
-      // URLs or fetch the page once when a new image arrived on another client.
-      const read = async (cursor: Cursor | undefined, limit: number | undefined, compact: boolean) => {
-        const page = await this.api.history(session.id, signal, cursor, limit, compact)
-        if (!compact) return page
+      // Text and delivery receipts never wait for image bytes. A mounted
+      // message can request its source page, shared by all visible turns.
+      const read = async (cursor: Cursor | undefined, limit?: number) => {
+        const model = session.agent === "dsh" && !cursor && !sync
+        const page = await this.api.history(
+          session.id,
+          signal,
+          cursor,
+          limit,
+          true,
+          model ? "model" : undefined,
+        )
+        const anchor = page.turns[0]?.id
+        let source: Turn["imagePage"]
         for (const turn of page.turns) {
+          delete turn.imagePage
+          if (!turn.id || !anchor) continue
           const markers = userImages(turn)
-          if (!markers.length) continue
-          const known = turn.id && previous.turns.find((t) => t.id === turn.id)
+          if (!markers.length || markers.every((m) => m.url)) continue
+          const known =
+            previous.turns.find((t) => t.id === turn.id) ??
+            previous.local.find((t) => t.turn.id === turn.id)?.turn
           const cached = known ? userImages(known) : []
-          if (cached.length !== markers.length)
-            return this.api.history(session.id, signal, cursor, limit)
-          markers.forEach((marker, i) => {
-            marker.url = cached[i].url
-          })
+          if (
+            known &&
+            cached.length === markers.length &&
+            cached.every((m) => m.url) &&
+            JSON.stringify(imageLayout(known)) === JSON.stringify(imageLayout(turn))
+          ) {
+            markers.forEach((marker, i) => {
+              marker.url = cached[i].url
+            })
+          } else {
+            source ??= {
+              cursor,
+              limit,
+              anchor,
+              layout: JSON.stringify(
+                page.turns.filter((t) => userImages(t).length).map((t) => [t.id, imageLayout(t)]),
+              ),
+            }
+            turn.imagePage = source
+          }
         }
         return page
       }
-      const page = await read(cursor, limit, sync)
+      const page = await read(cursor, limit)
       if (session.agent === "dsh" && !cursor && page.model) selection = page
       // A cached chat may still be waiting for native writeback when we
       // switch back to it. Reconcile it just like a manual refresh.
@@ -150,13 +188,7 @@ export class Repository {
         previous.turns[0]?.id &&
         page.turns.some((t) => t.id === previous.turns[0].id)
       if (sync || returning || mode === "queue" || (mode !== "older" && awaitingWriteback)) {
-        const result = await mergeRecent(
-          session,
-          previous,
-          page,
-          (next) => read(next, undefined, true),
-          pending,
-        )
+        const result = await mergeRecent(session, previous, page, (next) => read(next), pending)
         received = result.received
         changed = result.changed
         return result.timeline

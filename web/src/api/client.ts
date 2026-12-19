@@ -63,7 +63,13 @@ export function browserSession(method: "GET" | "POST" | "DELETE", signal: AbortS
   })
 }
 
-function query(params: { cursor?: Cursor; limit?: number; view?: string }) {
+function query(params: {
+  cursor?: Cursor
+  limit?: number
+  view?: string
+  model?: string
+  images?: string
+}) {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) if (value) search.set(key, String(value))
   return search.size ? "?" + search : ""
@@ -163,11 +169,20 @@ export class ProxyClient {
     return response.json()
   }
 
-  async history(id: string, signal: AbortSignal, cursor?: Cursor, limit?: number, compact = false) {
+  async history(
+    id: string,
+    signal: AbortSignal,
+    cursor?: Cursor,
+    limit?: number,
+    compact = false,
+    extra?: "model" | "images",
+  ) {
     const params = query({
       cursor,
       limit,
       view: compact ? "messages" : undefined,
+      model: extra === "model" ? "1" : undefined,
+      images: extra === "images" ? "only" : undefined,
     })
     const response = await this.request(sessionPath(id) + "/history" + params, signal)
     const page: HistoryPage = await response.json()

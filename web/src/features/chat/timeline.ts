@@ -103,7 +103,7 @@ function messages(turn: Turn): Turn {
               },
         ),
     }))
-  return { id, status, completedAt, errorCode, error, items }
+  return { id, status, completedAt, errorCode, error, items, imagePage: turn.imagePage }
 }
 
 function unseen(turns: Turn[], ids: Set<string>) {

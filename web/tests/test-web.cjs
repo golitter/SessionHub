@@ -903,7 +903,9 @@ test("DSH refreshes the new session model even when the sidebar is unavailable",
     ? r.fulfill({ status: 502, json: { error: "暂时无法读取列表" } })
     : r.fulfill({ json: { sessions: [] } }));
   await page.route("**/N/history*", r => {
-    const compact = new URL(r.request().url()).searchParams.get("view") === "messages";
+    const params = new URL(r.request().url()).searchParams;
+    if (params.get("view") !== "messages") return r.abort();
+    const compact = !params.has("model");
     const info = compact ? {} : { model: "from-history", modelSeq: 9 };
     return r.fulfill({ json: { sessionId: "N", turns, ...info } });
   });
@@ -973,7 +975,9 @@ test("DSH updates its model on new desktop messages even with a cached list", as
     sessions: [{ ...topic("A", "dsh"), updatedAt: round }],
   } }));
   await page.route("**/A/history*", r => {
-    const compact = new URL(r.request().url()).searchParams.get("view") === "messages";
+    const params = new URL(r.request().url()).searchParams;
+    if (params.get("view") !== "messages") return r.abort();
+    const compact = !params.has("model");
     if (!compact) lookups++;
     const info = round === 1 ? { model: "first", reasoningEffort: "low" } : { model: "second" };
     return r.fulfill({ json: { sessionId: "A", turns, ...(!compact && { ...info, modelSeq: round }) } });
@@ -1935,7 +1939,7 @@ test("a refresh blocks writes only after the open session disappears from the co
 test("loading text from an older history page removes the empty transcript hint", async t => {
   const page = await open(t);
   await connect(page, "dsh");
-  await page.route("**/A/history", route => route.fulfill({ json: {
+  await page.route("**/A/history?view=messages&model=1", route => route.fulfill({ json: {
     sessionId: "A", nextCursor: "older+", turns: [{ id: "t1", status: "completed", items: [] }],
   } }));
   await button(page, "刷新对话").click();
@@ -1951,8 +1955,8 @@ test("a stalled manual refresh keeps the transcript and draft and allows another
   await connect(page, "codex");
   const input = page.getByRole("textbox", { name: "消息" });
   await input.fill("保留草稿");
-  await page.route("**/A/history", () => {}, { times: 1 });
-  const request = page.waitForRequest("**/A/history");
+  await page.route("**/A/history?view=messages", () => {}, { times: 1 });
+  const request = page.waitForRequest("**/A/history?view=messages");
   await button(page, "刷新对话").click();
   await request;
   await page.clock.fastForward(70000);
@@ -2591,7 +2595,7 @@ test("loading an older page respects scrolling while that page is in flight", as
   await page.getByText(/原有记录/).waitFor();
   const scroll = page.locator("#scroll");
   await scroll.evaluate(el => { el.scrollTop = 0; });
-  const requested = page.waitForRequest("**/A/history?cursor=older");
+  const requested = page.waitForRequest("**/A/history?cursor=older&view=messages");
   await button(page, "加载更早的消息").click();
   await requested;
   const before = await scroll.evaluate(el => {

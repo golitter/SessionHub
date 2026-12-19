@@ -72,7 +72,15 @@ export interface MessageItem {
   clientId?: string
 }
 
+export interface ImagePage {
+  cursor?: Cursor
+  limit?: number
+  anchor: string
+  layout: string
+}
+
 export interface Turn {
+  imagePage?: ImagePage
   localStop?: boolean
   id?: string
   status?: string

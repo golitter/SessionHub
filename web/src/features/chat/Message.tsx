@@ -1,6 +1,9 @@
+import { useQuery } from "@tanstack/react-query"
+import { useWorkspace } from "@/app/context"
+import { withReadBudget } from "@/lib/deadlines"
 import { memo } from "react"
 import { UserRound } from "lucide-react"
-import type { Session, Turn } from "@/api/types"
+import type { ImagePage, Session, Turn } from "@/api/types"
 import { AgentLogo } from "@/components/AgentLogo"
 import { agentName } from "@/features/sessions/catalog"
 import { missingOutcome } from "./timeline"
@@ -18,24 +21,89 @@ function canPreview(url: string | undefined): url is string {
   )
 }
 
+interface ImageSource {
+  session: Session
+  page: ImagePage
+  turnId: string
+  requestId?: string
+  clientId?: string
+  userIndex: number
+  count: number
+}
+
+function DeferredImages({ session, page, turnId, requestId, clientId, userIndex, count }: ImageSource) {
+  const { api } = useWorkspace().repo
+  const result = useQuery({
+    queryKey: [...api.historyKey(session), "images", page],
+    staleTime: Infinity,
+    queryFn: ({ signal }) =>
+      withReadBudget(signal, 60000, async (child) => {
+        const history = await api.history(session.id, child, page.cursor, page.limit, false, "images")
+        // A desktop append can move a page boundary. Match by native turn ID,
+        // then user message position, never by the turn's position in the page.
+        return history.turns.map((t) => ({
+          id: t.id,
+          users: t.items
+            ?.filter((item) => item.type === "userMessage")
+            .map((item) => ({
+              requestId: item.requestId,
+              clientId: item.clientId,
+              urls: item.content
+                ?.filter((part) => part.type === "image")
+                .map((part) => (canPreview(part.url) ? part.url : undefined)),
+            })),
+        }))
+      }),
+  })
+  const user = result.data?.find((t) => t.id === turnId)?.users?.[userIndex]
+  const images =
+    user && user.clientId === clientId && user.requestId === requestId ? user.urls : undefined
+  if (result.isFetching && !images)
+    return (
+      <div className="image-status flex min-h-[72px] items-center" role="status">
+        图片加载中…
+      </div>
+    )
+  if (!images || images.length !== count || !images.some(Boolean))
+    return (
+      <div className="image-status">
+        图片无法预览{" "}
+        <button type="button" className="underline" onClick={() => void result.refetch()}>
+          重新加载图片
+        </button>
+      </div>
+    )
+  return <Previews images={images} />
+}
+
+function Previews({ images }: { images: readonly (string | undefined)[] }) {
+  const previews = images.filter(canPreview)
+  return (
+    <>
+      {previews.length > 0 && <ImageStrip images={previews} />}
+      {previews.length !== images.length && (
+        <div className="image-status">{previews.length ? "部分图片无法预览" : "图片无法预览"}</div>
+      )}
+    </>
+  )
+}
+
 export const Question = memo(function Question({
   text,
   images = [],
+  source,
 }: {
   text: string
   images?: readonly (string | undefined)[]
+  source?: ImageSource
 }) {
-  const previews = images.filter(canPreview)
   return (
     <div className="message user">
       <span className="avatar">
         <UserRound />
       </span>
       <div className="content">
-        {previews.length > 0 && <ImageStrip images={previews} />}
-        {previews.length !== images.length && (
-          <div className="image-status">{previews.length ? "部分图片无法预览" : "图片无法预览"}</div>
-        )}
+        {source ? <DeferredImages {...source} /> : <Previews images={images} />}
         {text}
       </div>
     </div>
@@ -90,6 +158,7 @@ export const HistoryTurn = memo(function HistoryTurn({
   turn: Turn
   justSent: boolean
 }) {
+  let userIndex = -1
   const status =
     turn.status === "inProgress"
       ? "本轮尚未结束"
@@ -100,13 +169,31 @@ export const HistoryTurn = memo(function HistoryTurn({
     <>
       {turn.items?.map((item, index) => {
         if (item.type === "userMessage") {
+          userIndex++
           const text = item.content
             ?.filter((b) => b.type === "text")
             .map((b) => b.text)
             .join("\n")
           const images = item.content?.filter((b) => b.type === "image").map((b) => b.url)
           return (
-            <Question key={index} text={text || (images?.length ? "" : "非文本消息")} images={images} />
+            <Question
+              key={index}
+              text={text || (images?.length ? "" : "非文本消息")}
+              images={images}
+              source={
+                turn.imagePage && turn.id && images?.length
+                  ? {
+                      session,
+                      page: turn.imagePage,
+                      turnId: turn.id,
+                      userIndex,
+                      requestId: item.requestId,
+                      clientId: item.clientId,
+                      count: images.length,
+                    }
+                  : undefined
+              }
+            />
           )
         }
         return item.type === "agentMessage" && item.text ? (
