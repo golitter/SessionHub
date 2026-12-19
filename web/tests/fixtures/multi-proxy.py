@@ -103,6 +103,9 @@ def codex():
                 )
                 continue
             result = {"thread": {"id": sid, "cwd": sessions[sid]["cwd"]}}
+            if method == "thread/start" and "sandbox" in p:
+                assert p["sandbox"] == "workspace-write" and p["approvalsReviewer"] == "user"
+                result.update(sandbox={"type": "workspaceWrite"}, approvalsReviewer="user", approvalPolicy="on-request")
         elif method == "thread/queue/add":
             with (home / "queued").open("a") as log:
                 print(sid, p["input"][0]["text"], file=log)
@@ -121,12 +124,24 @@ def codex():
                 emit(id=interrupt["id"], result={})
                 emit(method="turn/completed", params={"threadId": sid, "turn": {"id": answer["id"], "status": "interrupted"}})
                 continue
-            emit(id=rid, result={"turn": {"id": answer["id"]}})
+            emit(id=rid, result={"turn": {"id": answer["id"], "status": "inProgress"}})
             if text == "disconnect":
                 # Wait for the proxy to close stdio after accepting the prompt.
                 sys.stdin.readline()
                 return
             ids = {"threadId": sid, "turnId": answer["id"]}
+            if text in ("approve once", "deny once"):
+                emit(id="ask", method="item/commandExecution/requestApproval", params={
+                    **ids, "itemId": "command-1", "cwd": sessions[sid]["cwd"],
+                    "command": "echo approval-fixture", "reason": "test scope",
+                    "availableDecisions": ["accept", "decline"],
+                })
+                response = json.loads(sys.stdin.readline())
+                assert response["id"] == "ask"
+                expected = "accept" if text == "approve once" else "decline"
+                assert response["result"] == {"decision": expected}
+                with (home / "approvals").open("a") as log:
+                    print(sid, expected, file=log)
             emit(method="item/completed", params={**ids, "item": answer["items"][1]})
             emit(method="turn/completed", params={**ids, "turn": answer})
             continue
@@ -158,7 +173,7 @@ def dsh(method, p):
                 {
                     "sessionId": i,
                     "cwd": session["cwd"],
-                    "projections": {"kind": "sequenced", "values": {"title": f"{worker} {i}"}},
+                    "projections": {"kind": "sequenced", "values": {"title": f"{worker} {i}", "permissions": {"currentValue": "workspace-write"}}},
                 }
                 for i, session in sessions.items()
             ]
@@ -166,7 +181,7 @@ def dsh(method, p):
     if method == "session/events":
         return {"records": records(sessions[sid]["rows"]), "hasMore": False}
     if method == "session/projections":
-        return {"kind": "sequenced", "values": {}}
+        return {"kind": "sequenced", "values": {"permissions": {"currentValue": "workspace-write"}}}
     if method == "session/create":
         return {"sessionId": create(sessions, p)}
     if method == "session/prompt":

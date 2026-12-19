@@ -152,7 +152,9 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
   await online(0);
   let [alpha] = await Promise.all(proxies.map(connect));
   await online(3);
-  const { assistants, projects } = await (await request("projects")).json();
+  const { assistants, projects, approvals, proxies: sources } = await (await request("projects")).json();
+  assert.equal(approvals, true);
+  assert.ok(sources.every((p) => p.approvals));
   assert.equal(projects.length, 1);
   assert.equal(assistants?.length, 3);
   assert.equal(new Set(assistants.map((p) => p.id)).size, 3);
@@ -288,7 +290,7 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
         page.waitForRequest(url + "/api/v1/" + route),
         submit(p, "first " + n),
       ]);
-      assert.deepEqual(creation.postDataJSON(), { text: "first " + n });
+      assert.deepEqual(creation.postDataJSON(), { text: "first " + n, approvals: true });
       await page.locator('#independent .row[aria-current="true"]').waitFor();
       await button("会话详情").click();
       const cwd = await page.getByRole("dialog").locator('dt:has-text("工作目录") + dd').innerText();
@@ -376,6 +378,27 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
       ["in project"],
     );
     assert.deepEqual(folders(), names);
+    if (p.agent === "codex") {
+      const self = (await sessions()).sessions.find(
+        (s) => s.proxyId === p.proxyId && s.agent === p.agent && s.nativeId === "fresh3",
+      );
+      for (const [prompt, action] of [["approve once", "允许一次"], ["deny once", "拒绝"]]) {
+        await input.fill(prompt);
+        await button("发送消息").click();
+        const card = page.locator("#approval");
+        await card.getByText(/approval-fixture/).first().waitFor();
+        const [response] = await Promise.all([
+          page.waitForResponse(url + "/api/v1/sessions/" + self.id + "/approval"),
+          card.getByRole("button", { name: action, exact: true }).click(),
+        ]);
+        assert.equal(response.status(), 202);
+        const decision = response.request().postDataJSON();
+        await card.waitFor({ state: "hidden" });
+        await page.getByText(p.tokenEnv + " replied to " + prompt, { exact: true }).waitFor();
+        await request("sessions/" + self.id + "/approval", decision, undefined, 409);
+      }
+      assert.equal(fs.readFileSync(local(p, "approvals"), "utf8"), "fresh3 accept\nfresh3 decline\n");
+    }
   }
   assert.deepEqual(errors, []);
   await page.close();
