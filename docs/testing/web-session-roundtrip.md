@@ -119,6 +119,18 @@ node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
 
 脚本还会上传一张超过 1 MiB 的图片，故意破坏第二段请求的 JSON。预期网关返回 400 和 `invalid_body`，浏览器沿用原图片标识，从第一段已确认的位置改用 64 KiB 分块。模拟助手收到的图片应与原图完全一致，刷新对话后应能重新显示。
 
+### 工具审批回归
+
+在仓库根目录运行。原生测试分别需要本机 Codex（Unix 共享服务）和 DSH Web Host，使用临时目录和回环模型桩。
+
+```sh
+go test -race -count=1 ./local-proxy/internal/httpapi ./server/internal/gateway -run Approval
+SESSIONHUB_TEST_CODEX_SOCKET="$(command -v codex)" go test -count=1 -v ./local-proxy/internal/codex -run NativeApproval
+SESSIONHUB_TEST_DSH=dsh go test -count=1 -v ./local-proxy/internal/dsh -run NativeApproval
+```
+
+确认原生用例为 `PASS`，未找到可执行文件而跳过不算通过。[浏览器审批用例](../../web/tests/approval-chat.cjs)覆盖倒计时、迟到回执、停止和断线。[多代理用例](../../web/tests/multi-proxy.cjs)检查 Codex 收到网页的单次允许和拒绝，重复提交返回 409。
+
 ## 跨设备验收步骤
 
 ### 准备独立会话和端口

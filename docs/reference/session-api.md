@@ -84,7 +84,7 @@
 | 历史项目“＋” | `GET /sessions` 中的 `sessions[].historyProjectId` | 代理重新查询未按目录筛选的原生列表，核对普通会话和当前目录。代理重启后应重新获取列表。 |
 | 配置项目“＋” | `GET /projects` 中的 `projects[].id` | 代理核对目录仍是启动时指定的目录。相同来源和路径同时存在配置和历史记录时，网页优先使用配置。 |
 
-使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，可传 `text` 和[图片标识](#图片上传)。不含图片时必须提供非空白文本。不传查询参数、路径、原会话 ID 或 `requestId`。
+使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，可传 `text`、[图片标识](#图片上传)和[审批开关](#工具审批)。不含图片时必须提供非空白文本。不传查询参数、路径、原会话 ID 或 `requestId`。
 
 ```json
 {"text":"检查项目结构"}
@@ -216,7 +216,7 @@ GET /api/v1/sessions/session-a/history?limit=25&images=only
 
 ## 直接发送
 
-`POST /sessions/{id}/messages` 和下文的 `POST /sessions/{id}/queue` 均要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，支持 `text` 和 `requestId`。仅直接发送支持附加 `imageIds`，不含图片时 `text` 必须有非空白字符。以下直接发送请求会向原会话追加消息，可能消耗模型额度。
+`POST /sessions/{id}/messages` 和下文的 `POST /sessions/{id}/queue` 均要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，支持 `text` 和 `requestId`。仅直接发送支持附加 `imageIds` 和[审批开关](#工具审批)，不含图片时 `text` 必须有非空白字符。以下直接发送请求会向原会话追加消息，可能消耗模型额度。
 
 ```json
 {"text":"继续检查分页测试"}
@@ -251,6 +251,21 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 网页将 Codex 在 `turn.accepted` 事件中返回的 `turnId` 与同一会话历史中的轮次 `id` 对照，同时核对用户消息原文。匹配且状态为 `completed` 时清空仍未编辑的输入。只有正文相同、缺少轮次 ID 或仍缺少结束记录时，不能确认成功。明确收到 `turn/completed` 且状态为 `failed` 或 `interrupted` 后保留输入，允许手动重试。
 
 Codex 的 `turn/start` 可能在代理取得轮次 ID 前已经执行。此时 HTTP `502`、`504` 或新建会话后的 `turn.error` 都可能意味着结果未知。网页保留输入，等待用户核对。已收到 `session.created` 时，重试仍使用该事件返回的会话 ID。
+
+## 工具审批
+
+`GET /projects` 的 `approvals: true` 表示支持审批，统一后端还需核对目标来源的 `proxies[].approvals`。仅新建首条消息和直接续聊可以在请求体传 `"approvals":true`。默认不开启。排队、历史读取和重放不能接管原发送者的审批。
+
+收到 `turn.accepted` 后，原流可能返回 `approval.requested`。核对 `sessionId` 和当前 Codex 的 `turnId` 或 DSH 的 `requestId`。按纯文本展示 `approval` 内的 `title`、`cwd`、`reason`、`detail`。按 `timeoutSeconds` 倒计时，最长 90 秒。不要保存、记录或在 URL 中传递 `approvalToken`。
+
+向 `POST /sessions/{id}/approval` 发送单个 JSON 对象，最多 4096 字节。使用原流给出的 64 位十六进制令牌，以及对应的轮次或请求标识。以下令牌仅作格式示例。
+
+```json
+{"approvalToken":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","turnId":"turn-a","decision":"decline"}
+```
+
+- `kind=command` 或 `file` 可选 `accept`（仅一次）或 `decline`。Codex 的 `kind=permissions` 且 `allowTurn=true` 只接受 `turn`（本轮）或 `decline`。客户端不能提交新命令、路径或权限。
+- HTTP `202` 表示代理已接收决定。收到同一令牌的 `approval.resolved` 时关闭卡片。操作可能已被原生端取消，继续读取原流和最终结果。重复、过期、范围或归属不符返回 `409`。断线时不要自动重试。
 
 ## 停止生成
 
