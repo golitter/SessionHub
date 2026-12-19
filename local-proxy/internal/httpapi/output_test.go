@@ -338,3 +338,35 @@ func TestOutputDownloadFindsTheOriginalMessageAfterMoreTurns(t *testing.T) {
 	}
 	get(404)
 }
+
+func TestOutputTargetsBindSameNameToVerifiedFiles(t *testing.T) {
+	for _, agent := range []string{"codex", "dsh"} {
+		t.Run(agent, func(t *testing.T) {
+			root := t.TempDir()
+			first := putOutput(t, root, "a/report.md", "first")
+			putOutput(t, root, "b/report.md", "second")
+			f := outputFixture{row: session.Session{ID: "a", Agent: agent, Cwd: root}, reply: "[A](./a/report.md) [B](b/report.md#top) [same](" + filepath.ToSlash(first) + ") [missing](report.md) [unsafe](../a/report.md)"}
+			h := f.handler(t, root)
+			w := projectRequest(h, "GET", "sessions/a/history?view=messages", "")
+			var page struct {
+				Turns []struct {
+					Files []struct {
+						ID      string
+						Targets []string
+					}
+				}
+			}
+			if json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Turns) != 1 || len(page.Turns[0].Files) != 2 {
+				t.Fatal(w.Body.String())
+			}
+			files := page.Turns[0].Files
+			if strings.Join(files[0].Targets, "|") != "a/report.md|"+filepath.ToSlash(first) || strings.Join(files[1].Targets, "|") != "b/report.md" || files[0].ID == files[1].ID {
+				t.Fatalf("wrong targets %+v", files)
+			}
+			w = projectRequest(h, "GET", "sessions/a/files?id="+files[0].ID, "")
+			if w.Code != 200 || strings.Contains(w.Body.String(), `"targets"`) {
+				t.Fatal(w.Body.String())
+			}
+		})
+	}
+}

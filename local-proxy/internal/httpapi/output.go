@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,10 +23,11 @@ import (
 const maxOutputBytes = 10 << 20
 
 type outputFile struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Size int64  `json:"size"`
-	Kind string `json:"kind"`
+	Targets []string `json:"targets,omitempty"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Size    int64    `json:"size"`
+	Kind    string   `json:"kind"`
 }
 
 type outputKey struct{ session, turn, root, path string }
@@ -249,15 +251,15 @@ func (l *outputListing) add(turn, text string, files []outputFile) []outputFile 
 		if file.ID == "" {
 			continue
 		}
-		duplicate := false
-		for _, prior := range files {
-			if prior.ID == file.ID {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
+		// Bind the spelling in the reply to this handle, never just its
+		// basename. Keep aliases on the history copy only, not in the grant.
+		target := strings.TrimPrefix(filepath.ToSlash(raw), "./")
+		index := slices.IndexFunc(files, func(prior outputFile) bool { return prior.ID == file.ID })
+		if index < 0 {
+			file.Targets = []string{target}
 			files = append(files, file)
+		} else if len(files[index].Targets) < maxTurnPaths && !slices.Contains(files[index].Targets, target) {
+			files[index].Targets = append(files[index].Targets, target)
 		}
 	}
 	return files
