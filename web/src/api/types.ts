@@ -67,12 +67,13 @@ export interface ProjectPage {
 export interface MessageItem {
   type: string
   text?: string
-  content?: { type: string; text?: string }[]
+  content?: { type: string; text?: string; url?: string }[]
   requestId?: string
   clientId?: string
 }
 
 export interface Turn {
+  localStop?: boolean
   id?: string
   status?: string
   completedAt?: number | null
@@ -92,7 +93,10 @@ export interface SendInput {
   requestId?: string
 }
 
+export type StopInput = { stopToken: string } & ({ turnId: string } | { requestId: string })
+
 export interface ReplyEvent extends Model, Source {
+  stopToken?: string
   type?: string
   sessionId?: string
   cwd?: string

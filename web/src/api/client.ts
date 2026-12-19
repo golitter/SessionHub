@@ -1,5 +1,13 @@
 import { QueryClient, type QueryKey } from "@tanstack/react-query"
-import type { Cursor, HistoryPage, ProjectPage, SendInput, Session, SessionPage } from "./types"
+import type {
+  Cursor,
+  HistoryPage,
+  ProjectPage,
+  SendInput,
+  Session,
+  SessionPage,
+  StopInput,
+} from "./types"
 
 // One client per browser workspace. The browser always uses its own origin;
 // only this layer knows how a proxy is addressed.
@@ -13,6 +21,7 @@ export class ApiError extends Error {
   offer?: string
   finishedRequest?: string
   finishedTurn?: string
+  interruptedText?: string
 
   historyCheckFailed?: boolean
 
@@ -89,7 +98,7 @@ export class ProxyClient {
     }
   }
 
-  private async request(path: string, signal: AbortSignal, body?: SendInput, creation?: Session) {
+  private async request(path: string, signal: AbortSignal, body?: object, creation?: Session) {
     const response = await fetch(api + path, {
       method: body ? "POST" : "GET",
       signal,
@@ -150,11 +159,47 @@ export class ProxyClient {
     return page
   }
 
-  send(session: Session, data: SendInput, signal: AbortSignal) {
+  async uploadImages(session: Session, images: readonly string[], signal: AbortSignal) {
+    const path =
+      (session.projectId
+        ? "/projects/" + encodeURIComponent(session.projectId)
+        : sessionPath(session.id)) + "/images"
+    const ids: string[] = []
+    for (const image of images) {
+      let imageId: string | undefined
+      for (let offset = 0; offset < image.length;) {
+        const data = image.slice(offset, offset + 768 * 1024)
+        const response = await this.request(path, signal, { imageId, offset, data })
+        const chunk = await response.json()
+        if (
+          typeof chunk.imageId !== "string" ||
+          !/^[0-9a-f]{32}$/.test(chunk.imageId) ||
+          (imageId && imageId !== chunk.imageId) ||
+          chunk.offset !== offset + data.length
+        )
+          throw new Error("图片上传回执不匹配")
+        imageId = chunk.imageId
+        offset += data.length
+      }
+      if (!imageId) throw new Error("图片为空")
+      ids.push(imageId)
+    }
+    return ids
+  }
+
+  send(session: Session, data: SendInput & { imageIds?: string[] }, signal: AbortSignal) {
     const path = session.projectId
       ? "/projects/" + encodeURIComponent(session.projectId) + "/sessions"
       : sessionPath(session.id) + "/messages"
     return this.request(path, signal, data, session.projectId ? session : undefined)
+  }
+
+  async stop(id: string, data: StopInput, signal: AbortSignal) {
+    const response = await this.request(sessionPath(id) + "/stop", signal, data)
+    const receipt = await response.json()
+    signal.throwIfAborted()
+    if (response.status !== 202 || receipt?.sessionId !== id || receipt.accepted !== true)
+      throw new Error("未能确认停止请求")
   }
 
   async enqueue(id: string, data: Required<SendInput>, signal: AbortSignal) {

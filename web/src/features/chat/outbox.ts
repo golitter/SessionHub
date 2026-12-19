@@ -4,6 +4,7 @@ import type { SendInput, Session, Turn } from "@/api/types"
 import { matchesReceipt, missingOutcome, type Receipt } from "./timeline"
 
 interface Draft {
+  images?: readonly string[]
   text: string
   retry?: Required<SendInput>
   edited?: boolean
@@ -94,10 +95,21 @@ export class Outbox {
   track(id: string, pending?: Pending) {
     this.store.setState(({ queued }) => ({ queued: replace(queued, id, pending) }))
   }
+  editImages(id: string, images: string[]) {
+    const draft = this.draft(id)
+    // The native DSH id covers the entire prompt, including image order.
+    this.set(id, {
+      text: draft?.text ?? "",
+      images: images.length ? images : undefined,
+      edited: true,
+      uncertain: draft?.uncertain,
+    })
+  }
   edit(id: string, text: string) {
     const draft = this.draft(id)
     this.set(id, {
       text,
+      images: draft?.images,
       retry: draft?.retry,
       edited: true,
       uncertain: draft?.uncertain,
@@ -105,7 +117,7 @@ export class Outbox {
   }
   private retireOffer(id: string) {
     const draft = this.draft(id)
-    if (draft?.offer || draft?.awaitingOffer) this.set(id, { text: draft.text })
+    if (draft?.offer || draft?.awaitingOffer) this.set(id, { text: draft.text, images: draft.images })
   }
   offer(id: string, text: string, requestId: string) {
     // Another tab may have started a newer send while this 409 was in flight.
@@ -126,10 +138,11 @@ export class Outbox {
     const { id } = session
     const draft = this.draft(id)
     if (!draft || draft.uncertain || draft.retry) return
-    const { text, queue } = draft
+    const { text, queue, images } = draft
     if (queue) this.track(id, { text, ...queue, uncertain: true, until: 0 })
-    else if (session.projectId) this.set(id, { text, uncertain: { kind: "creation" } })
-    else if (session.agent === "codex") this.set(id, { text, uncertain: { kind: "codex", text } })
+    else if (session.projectId) this.set(id, { text, images, uncertain: { kind: "creation" } })
+    else if (session.agent === "codex")
+      this.set(id, { text, images, uncertain: { kind: "codex", text } })
   }
   lock(clear: boolean) {
     const { drafts, queued } = this.store.getState()
@@ -143,17 +156,18 @@ export class Outbox {
     })
   }
   prepare(session: Session, text: string): SendInput {
+    const images = this.draft(session.id)?.images
     if (!session.projectId && session.agent === "dsh") {
       const prior = this.draft(session.id)?.retry
       const retry = { text, requestId: prior?.text === text ? prior.requestId : newRequestId() }
-      this.set(session.id, { text, retry })
+      this.set(session.id, { text, images, retry })
       return retry
     }
     // A fresh direct send supersedes a prior offer even if the adapter fails
     // before turn.accepted. Broadcast only the session ID.
-    const awaitingOffer = !session.projectId && session.agent === "codex"
+    const awaitingOffer = !images?.length && !session.projectId && session.agent === "codex"
     if (awaitingOffer) this.tabs?.postMessage(session.id)
-    this.set(session.id, { text, awaitingOffer })
+    this.set(session.id, { text, images, awaitingOffer })
     return { text }
   }
 
@@ -172,14 +186,14 @@ export class Outbox {
         return
       }
       if (match.status === "completed") {
-        this.set(id, draft?.edited ? { text: draft.text } : undefined)
+        this.set(id, draft?.edited ? { text: draft.text, images: draft.images } : undefined)
         return ""
       }
       if (
         match.status === "failed" ||
         (match.status === "interrupted" && !missingOutcome(session, match))
       ) {
-        this.set(id, { text: draft?.text ?? receipt.text })
+        this.set(id, { text: draft?.text ?? receipt.text, images: draft?.images })
         return "原会话确认本轮未完成，已保留输入。"
       }
       return
@@ -199,7 +213,7 @@ export class Outbox {
       const answered = items.slice(index + 1).some((i) => i.type === "agentMessage" && i.text)
       const done = turn.status === "completed"
       const clear = done && answered && !draft.edited && draft.text === retry.text
-      this.set(id, clear ? undefined : { text: draft.text })
+      this.set(id, clear ? undefined : { text: draft.text, images: draft.images })
       return done ? (answered ? "" : noReply) : undefined
     }
   }

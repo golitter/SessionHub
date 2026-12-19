@@ -26,7 +26,11 @@ export const emptyTimeline: Timeline = { turns: [], local: [], replays: [] }
 
 export function missingOutcome(session: Session, turn: Turn) {
   return (
-    session.agent === "codex" && turn.status === "interrupted" && turn.completedAt == null && !turn.error
+    session.agent === "codex" &&
+    turn.status === "interrupted" &&
+    !turn.localStop &&
+    turn.completedAt == null &&
+    !turn.error
   )
 }
 
@@ -56,16 +60,29 @@ function provisionalOutcome(session: Session, turn: Turn) {
 // A separate Codex reader can know a turn's position before its outcome.
 // Keep the completed answer in that position until the reader catches up.
 export function keepCompleted(session: Session, previous: Timeline, turns: Turn[]) {
-  if (session.agent !== "codex" || !turns.some((t) => provisionalOutcome(session, t))) return turns
+  if (
+    session.agent !== "codex" ||
+    !turns.some((t) => t.status === "interrupted" || provisionalOutcome(session, t))
+  )
+    return turns
   const known = new Map(previous.turns.map((turn) => [turn.id, turn]))
   for (const { turn } of previous.local) known.set(turn.id, turn)
   return turns.map((turn) => {
     const prior = turn.id && known.get(turn.id)
+    // Some interrupted Codex turns have no persisted assistant item.
+    // Keep the streamed fragment in this tab only until native text arrives.
+    if (
+      prior &&
+      prior.localStop &&
+      (turn.status === "interrupted" || turn.status === "inProgress") &&
+      !turn.items?.some((item) => item.type === "agentMessage" && item.text)
+    )
+      return prior
     return prior && prior.status === "completed" && provisionalOutcome(session, turn) ? prior : turn
   })
 }
 
-// Strip tool output and attachment data before putting history in the cache.
+// Strip tool output and external URLs before putting history in the cache.
 function messages(turn: Turn): Turn {
   const { id, status, completedAt, errorCode, error } = turn
   const items = (turn.items ?? [])
@@ -75,7 +92,16 @@ function messages(turn: Turn): Turn {
       text,
       clientId,
       requestId,
-      content: content?.filter((b) => b.type === "text").map((b) => ({ type: b.type, text: b.text })),
+      content: content
+        ?.filter((b) => b.type === "text" || b.type === "image")
+        .map((b) =>
+          b.type === "text"
+            ? { type: b.type, text: b.text }
+            : {
+                type: "image",
+                url: typeof b.url === "string" && b.url.startsWith("data:image/") ? b.url : undefined,
+              },
+        ),
     }))
   return { id, status, completedAt, errorCode, error, items }
 }
@@ -89,6 +115,34 @@ function unseen(turns: Turn[], ids: Set<string>) {
       return true
     })
     .map(messages)
+}
+
+// Never serialize megabytes of unchanged image bytes on each compact poll.
+function sameTurn(a: Turn, b: Turn) {
+  if (a === b) return true
+  if (
+    a.id !== b.id ||
+    a.status !== b.status ||
+    a.completedAt !== b.completedAt ||
+    a.errorCode !== b.errorCode ||
+    a.error?.message !== b.error?.message ||
+    a.items?.length !== b.items?.length
+  )
+    return false
+  return (a.items ?? []).every((item, index) => {
+    const other = b.items![index]
+    return (
+      item.type === other.type &&
+      item.text === other.text &&
+      item.clientId === other.clientId &&
+      item.requestId === other.requestId &&
+      item.content?.length === other.content?.length &&
+      (item.content ?? []).every((part, i) => {
+        const next = other.content![i]
+        return part.type === next.type && part.text === next.text && part.url === next.url
+      })
+    )
+  })
 }
 
 // Update the whole overlap. A turn that first appears behind a known one
@@ -109,7 +163,7 @@ function mergeTurns(loaded: Turn[], turns: Turn[], older = false) {
   let changed = false
   for (const turn of loaded) {
     const update = turn.id && updates.get(turn.id)
-    if (update && update.turn !== turn && JSON.stringify(update.turn) !== JSON.stringify(turn)) {
+    if (update && !sameTurn(update.turn, turn)) {
       merged.push(update.turn)
       changed = true
     } else merged.push(turn)
@@ -135,8 +189,9 @@ export function historyPage(page: HistoryPage, prior?: Timeline): Timeline {
 export function submitted(
   timeline: Timeline,
   id: string | undefined,
-  { text, requestId }: SendInput,
+  { text, requestId, images }: SendInput & { images?: readonly string[] },
   answer: string,
+  stopped = false,
 ): Timeline {
   const latest = timeline.turns[0]?.id
   // A DSH replay can complete just one request from a multi-message turn.
@@ -147,10 +202,22 @@ export function submitted(
     : -1
   const turn: Turn = {
     id,
-    status: "completed",
+    status: stopped ? "interrupted" : "completed",
+    ...(stopped ? { localStop: true } : {}),
     items: [
       ...(requestId && match < 0 ? items : items.slice(0, match + 1)),
-      ...(match < 0 ? [{ type: "userMessage", requestId, content: [{ type: "text", text }] }] : []),
+      ...(match < 0
+        ? [
+            {
+              type: "userMessage",
+              requestId,
+              content: [
+                { type: "text", text },
+                ...(images ?? []).map((url) => ({ type: "image", url })),
+              ],
+            },
+          ]
+        : []),
       { type: "agentMessage", text: answer || "本轮没有文字回复" },
     ],
   }

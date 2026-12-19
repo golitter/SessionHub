@@ -1,0 +1,84 @@
+.composer-actions {
+  display: flex;
+  align-items: center;
+}
+.composer-actions .toolbar {
+  flex: 1;
+  min-width: 0;
+}
+.composer-actions > .icon {
+  border-radius: 50%;
+  background: var(--side);
+}
+.image-choices {
+  display: flex;
+  gap: 12px;
+}
+.image-choices .plain {
+  flex: 1;
+  padding: 15px 0;
+  color: var(--accent);
+  background: var(--tint);
+}
+.image-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 4px;
+}
+.image-strip > div {
+  position: relative;
+  display: flex;
+}
+.image-strip img {
+  width: clamp(68px, 16vw, 112px);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+}
+#composer .image-strip {
+  flex-wrap: nowrap;
+  padding: 6px;
+  margin-top: -6px;
+  overflow-x: auto;
+}
+#composer .image-strip img {
+  width: clamp(48px, 11dvh, 72px);
+}
+.image-strip .icon {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  background: var(--text);
+  color: var(--paper);
+  border: 2px solid var(--paper);
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+.image-strip .icon svg {
+  width: 15px;
+  height: 15px;
+}
+.image-warning,
+.image-status {
+  padding: 4px 6px;
+  color: var(--error);
+  font-size: 13px;
+}
+.image-status {
+  color: var(--muted);
+}
+dialog:has(.image-preview) {
+  width: fit-content;
+  max-width: 96vw;
+  padding: 12px;
+}
+.image-preview {
+  display: block;
+  max-width: 90vw;
+  max-height: calc(90dvh - 84px);
+  object-fit: contain;
+}

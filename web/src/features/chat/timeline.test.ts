@@ -287,7 +287,7 @@ it("does not drop a local reply if reading across the gap fails", async () => {
   expect(result.timeline.local).toEqual([])
 })
 
-it("keeps attachments and tool output out of the transcript cache", () => {
+it("keeps only attachment markers and removes tool output and untrusted fields", () => {
   const prior = historyPage({
     sessionId: "a",
     turns: [
@@ -307,7 +307,7 @@ it("keeps attachments and tool output out of the transcript cache", () => {
     ],
   })
   expect(prior.turns[0].items).toEqual([
-    { type: "userMessage", content: [{ type: "text", text: "提问" }] },
+    { type: "userMessage", content: [{ type: "text", text: "提问" }, { type: "image" }] },
   ])
 })
 

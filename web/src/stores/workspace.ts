@@ -1,6 +1,6 @@
 import { createStore } from "zustand/vanilla"
 import { ApiError, failure } from "@/api/client"
-import type { Cursor, Project, RecordedModel, Session } from "@/api/types"
+import type { Cursor, Project, RecordedModel, Session, StopInput } from "@/api/types"
 import { createLogin, type LockReason } from "@/features/auth/login"
 import { enqueue, sendMessage, type LiveEvent } from "@/features/chat/delivery"
 import { Outbox } from "@/features/chat/outbox"
@@ -28,6 +28,7 @@ interface View {
   reading: boolean
   history: "loading" | "failed" | "ready"
   sending?: "send" | "queue"
+  stop?: { id: string; data: StopInput; pending: boolean }
   listError: string
   notice: string
 }
@@ -438,8 +439,30 @@ export class Workspace {
     if (!current || !connected || missing || this.sendTask || this.readTask) return
     const draft = this.outbox.draft(current.id)
     if (!draft?.uncertain) return
-    this.outbox.set(current.id, { text: draft.text })
+    this.outbox.set(current.id, { text: draft.text, images: draft.images })
     this.set({ notice: "" })
+  }
+
+  // Keep the original stream alive. Only its terminal event tells us whether
+  // generation stopped or finished normally while the interrupt was in flight.
+  async stopGeneration() {
+    const task = this.sendTask
+    const { current, stop, sending, connected } = this.view
+    if (!connected || !task || sending !== "send" || !stop || stop.pending || current?.id !== stop.id)
+      return
+    this.set({ stop: { ...stop, pending: true }, notice: "" })
+    try {
+      await withReadBudget(task.signal, 15000, (signal) =>
+        this.repo.api.stop(stop.id, stop.data, signal),
+      )
+    } catch (error) {
+      if (this.sendTask !== task) return
+      if (error instanceof ApiError && error.status === 409) {
+        this.set({ stop, notice: "无法确认当前任务属于本次发送，未请求停止。可稍后重试。" })
+      } else {
+        this.set({ stop: undefined, notice: "未能确认停止请求，请等待本轮结果。" })
+      }
+    }
   }
 
   async submit(live?: (event: LiveEvent) => void) {
@@ -456,8 +479,9 @@ export class Workspace {
       this.outbox.pending(current.id)
     )
       return
-    const { text, uncertain } = this.outbox.draft(current.id) ?? {}
-    if (!text?.trim() || uncertain) return
+    const { text: input, images, uncertain } = this.outbox.draft(current.id) ?? {}
+    const text = input?.trim() ? input : images?.length ? "请查看图片。" : ""
+    if (!text || uncertain) return
     const offer = live ? undefined : this.outbox.confirmation(current.id)
     if (!live && !offer) return
     this.sync.stop()
@@ -473,6 +497,10 @@ export class Workspace {
       live ? 330000 : 30000,
     )
     const delivery = {
+      allowStop: (id: string, data: StopInput) => {
+        if (this.sendTask === task && !this.view.stop && this.view.current?.id === id)
+          this.set({ stop: { id, data, pending: false } })
+      },
       session: current,
       text,
       signal: task.signal,
@@ -490,7 +518,7 @@ export class Workspace {
       clearTimeout(timer)
       if (this.sendTask === task) {
         this.sendTask = undefined
-        this.set({ sending: undefined })
+        this.set({ sending: undefined, stop: undefined })
         this.scheduleQueue()
         this.sync.schedule()
       }

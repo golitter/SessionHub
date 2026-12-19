@@ -89,7 +89,11 @@ export async function readReply(
   }
   const turn = terminal.params?.turn
   if (turn?.status !== "completed") {
-    const failure = new ApiError(turn?.error?.message || "本轮未完成，请刷新对话确认")
+    const stopped = session.agent === "codex" && turnId && turn?.status === "interrupted"
+    const failure = new ApiError(
+      stopped ? "已停止生成" : turn?.error?.message || "本轮未完成，请刷新对话确认",
+    )
+    if (stopped) failure.interruptedText = (final + partial).trimEnd()
     if (session.agent === "codex" && (turn?.status === "failed" || turn?.status === "interrupted"))
       failure.finishedTurn = turnId
     throw failure

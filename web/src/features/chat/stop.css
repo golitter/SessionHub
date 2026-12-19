@@ -1,0 +1,20 @@
+.toolbar #stop {
+  flex: none;
+  margin-left: auto;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+
+.stop-progress {
+  margin: 4px 6px;
+  color: var(--second);
+  font-size: 13px;
+}
+
+@media (max-width: 560px) {
+  .toolbar:has(#proxyName):has(#model, #effort) #stop {
+    grid-column: 5;
+    grid-row: 1 / 3;
+  }
+}

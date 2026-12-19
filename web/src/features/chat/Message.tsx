@@ -6,17 +6,41 @@ import { agentName } from "@/features/sessions/catalog"
 import { missingOutcome } from "./timeline"
 import { CopyButton } from "./CopyButton"
 import { Markdown } from "./Markdown"
+import { ImageStrip } from "./ImageAttachments"
+import { MAX_IMAGE_BYTES } from "./images"
 
-export function Question({ text }: { text: string }) {
+function canPreview(url: string | undefined): url is string {
+  // History may contain references to files or remote images. Never load those URLs.
+  return (
+    !!url &&
+    url.length <= Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 24 &&
+    /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(url)
+  )
+}
+
+export const Question = memo(function Question({
+  text,
+  images = [],
+}: {
+  text: string
+  images?: readonly (string | undefined)[]
+}) {
+  const previews = images.filter(canPreview)
   return (
     <div className="message user">
       <span className="avatar">
         <UserRound />
       </span>
-      <div className="content">{text}</div>
+      <div className="content">
+        {previews.length > 0 && <ImageStrip images={previews} />}
+        {previews.length !== images.length && (
+          <div className="image-status">{previews.length ? "部分图片无法预览" : "图片无法预览"}</div>
+        )}
+        {text}
+      </div>
     </div>
   )
-}
+})
 
 export function Answer({
   session,
@@ -66,7 +90,12 @@ export const HistoryTurn = memo(function HistoryTurn({
   turn: Turn
   justSent: boolean
 }) {
-  const status = turn.status === "inProgress" ? "本轮尚未结束" : "本轮未完成"
+  const status =
+    turn.status === "inProgress"
+      ? "本轮尚未结束"
+      : turn.status === "interrupted" || turn.status === "aborted"
+        ? "本轮已停止"
+        : "本轮未完成"
   return (
     <>
       {turn.items?.map((item, index) => {
@@ -75,14 +104,21 @@ export const HistoryTurn = memo(function HistoryTurn({
             ?.filter((b) => b.type === "text")
             .map((b) => b.text)
             .join("\n")
-          return <Question key={index} text={text || "非文本消息"} />
+          const images = item.content?.filter((b) => b.type === "image").map((b) => b.url)
+          return (
+            <Question key={index} text={text || (images?.length ? "" : "非文本消息")} images={images} />
+          )
         }
         return item.type === "agentMessage" && item.text ? (
           <Answer
             key={index}
             session={session}
             text={item.text}
-            progress={justSent && item === turn.items?.at(-1) ? "已完成" : undefined}
+            progress={
+              justSent && turn.status === "completed" && item === turn.items?.at(-1)
+                ? "已完成"
+                : undefined
+            }
           />
         ) : null
       })}

@@ -1,17 +1,18 @@
 import { ApiError, failure } from "@/api/client"
 import { readReply } from "@/api/stream"
-import type { Session } from "@/api/types"
+import type { Session, StopInput } from "@/api/types"
 import type { Repository } from "@/features/sessions/repository"
 import { rememberSession } from "@/features/sessions/catalog"
 import type { Outbox } from "./outbox"
 
 export type LiveEvent =
-  | { type: "start"; prompt: string }
+  | { type: "start"; prompt: string; images?: readonly string[] }
   | { type: "accepted" }
   | { type: "delta"; answer: string }
   | { type: "end" }
 
 interface Delivery {
+  allowStop?: (id: string, data: StopInput) => void
   session: Session
   text: string
   outbox: Outbox
@@ -22,15 +23,25 @@ interface Delivery {
 // Submit once. A created native ID is authoritative even if the first turn
 // fails later. Switch the retry target before reading any subsequent events.
 export async function sendMessage(
-  { session, text, outbox, repo, signal }: Delivery,
+  { session, text, outbox, repo, signal, allowStop }: Delivery,
   live: (event: LiveEvent) => void,
   select: (current: Session) => void,
 ): Promise<string> {
   const projectId = session.projectId
+  const images = outbox.draft(session.id)?.images
   const data = outbox.prepare(session, text)
-  live({ type: "start", prompt: text })
+  live({ type: "start", prompt: text, images })
   try {
-    const response = await repo.api.send(session, data, signal)
+    let imageIds: string[] | undefined
+    if (images?.length) {
+      try {
+        imageIds = await repo.api.uploadImages(session, images, signal)
+        signal.throwIfAborted()
+      } catch (error) {
+        return "图片上传失败，消息尚未发送。" + failure(error)
+      }
+    }
+    const response = await repo.api.send(session, imageIds ? { ...data, imageIds } : data, signal)
     signal.throwIfAborted()
     const result = await readReply(
       response,
@@ -70,6 +81,7 @@ export async function sendMessage(
           if (session.agent === "dsh" && event.requestId) data.requestId = event.requestId
           outbox.set(session.id, {
             text,
+            images,
             retry: data.requestId ? { text, requestId: data.requestId } : undefined,
           })
           repo.updateSession(session, true)
@@ -79,10 +91,18 @@ export async function sendMessage(
         },
         accepted(event) {
           signal.throwIfAborted()
+          const { stopToken, turnId, requestId } = event
+          if (event.sessionId === session.id && typeof stopToken === "string" && stopToken) {
+            if (session.agent === "codex" && turnId && !requestId)
+              allowStop?.(session.id, { stopToken, turnId })
+            if (session.agent === "dsh" && !turnId && requestId && requestId === data.requestId)
+              allowStop?.(session.id, { stopToken, requestId })
+          }
           if (session.agent === "codex") {
             const afterTurnId = repo.timeline(session).turns[0]?.id ?? null
             outbox.set(session.id, {
               text,
+              images,
               uncertain: { kind: "codex", text, turnId: event.turnId, afterTurnId },
             })
           }
@@ -109,17 +129,19 @@ export async function sendMessage(
       data.requestId,
     )
     if (signal.aborted && signal.reason?.name !== "TimeoutError") return ""
-    repo.submitted(session, result.turnId, data, result.text)
+    repo.submitted(session, result.turnId, images ? { ...data, images } : data, result.text)
     outbox.set(session.id)
     return ""
   } catch (error) {
     if (signal.aborted && signal.reason?.name !== "TimeoutError") return ""
     if (error instanceof ApiError) {
       if (error.finishedTurn || (data.requestId && data.requestId === error.finishedRequest)) {
-        outbox.set(session.id, { text })
+        if (error.finishedTurn && error.interruptedText)
+          repo.submitted(session, error.finishedTurn, { ...data, images }, error.interruptedText, true)
+        outbox.set(session.id, { text, images })
         return failure(error)
       }
-      if (!projectId && session.agent === "codex" && error.offer) {
+      if (!projectId && session.agent === "codex" && !images?.length && error.offer) {
         return outbox.offer(session.id, text, error.offer)
           ? ""
           : "另一标签页已提交新请求，本次排队确认已失效。请先核对原会话。"

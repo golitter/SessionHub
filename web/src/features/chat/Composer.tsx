@@ -1,12 +1,15 @@
 import { useStore } from "zustand"
 import { useNavigate } from "react-router"
-import { ArrowRight, ArrowUp } from "lucide-react"
+import { ArrowRight, ArrowUp, Square } from "lucide-react"
 import type { RefObject } from "react"
 import { AgentLogo } from "@/components/AgentLogo"
 import { Button } from "@/components/ui/button"
 import { useListing, useView, useWorkspace } from "@/app/context"
 import { agentName, statusFor } from "@/features/sessions/catalog"
 import type { Pending } from "./outbox"
+import { ImagePicker, ImageStrip } from "./ImageAttachments"
+import { useImageInput } from "./useImageInput"
+import "./stop.css"
 
 function queueText(pending: Pending | undefined, submitting: boolean) {
   if (!pending)
@@ -28,7 +31,8 @@ export function Composer({ input, submit }: Props) {
   const workspace = useWorkspace()
   const { proxies } = useListing()
   const navigate = useNavigate()
-  const { current, connected, notice, missing, sending, reading, history } = useView((s) => s)
+  const { current, connected, notice, missing, sending, reading, history, stop } = useView((s) => s)
+  const canStop = stop && connected && sending === "send" && current?.id === stop.id
   const source = current && statusFor(current, proxies)
   const listFailure = current?.projectId && !current.fromHistory ? source?.projectError : source?.error
   const draft = useStore(workspace.outbox.store, (state) => current && state.drafts.get(current.id))
@@ -41,9 +45,15 @@ export function Composer({ input, submit }: Props) {
       : ""
   const disabled = !connected || !current || !!restriction || history !== "ready" || !!sending
   const text = sending === "send" ? "" : draft?.text || ""
-  const blockedDraft = text && !missing && restriction
+  const images = sending === "send" ? [] : (draft?.images ?? [])
+  const attachments = useImageInput(current?.id, disabled, images, (next) => {
+    if (current) workspace.outbox.editImages(current.id, next)
+  })
+  const hasContent = !!text.trim() || images.length > 0
+  const blockedDraft = hasContent && !missing && restriction
   const uncertain = !sending && !missing && draft?.uncertain
-  const canSend = !disabled && !pending && !missing && !reading && !uncertain && !!text.trim()
+  const canSend =
+    !disabled && !pending && !missing && !reading && !uncertain && !attachments.busy && hasContent
   const session = current?.projectId ? undefined : current
   const codex = session?.agent === "codex"
   const model = session?.model || (codex ? "模型未知" : "")
@@ -101,7 +111,11 @@ export function Composer({ input, submit }: Props) {
             {pending && <p id="queuePreview">{pending.text}</p>}
           </div>
           {offer && (
-            <Button id="enqueue" disabled={disabled || reading} onClick={() => workspace.submit()}>
+            <Button
+              id="enqueue"
+              disabled={disabled || reading || attachments.busy}
+              onClick={() => workspace.submit()}
+            >
               加入队列
             </Button>
           )}
@@ -123,11 +137,49 @@ export function Composer({ input, submit }: Props) {
         className="box"
         method="post"
         hidden={!connected || !current}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("Files")) {
+            event.preventDefault()
+            event.dataTransfer.dropEffect = disabled || attachments.busy ? "none" : "copy"
+          }
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer.files.length) return
+          event.preventDefault()
+          void attachments.add(Array.from(event.dataTransfer.files))
+        }}
+        onPaste={(event) => {
+          if (!event.clipboardData.files.length) return
+          event.preventDefault()
+          void attachments.add(Array.from(event.clipboardData.files))
+        }}
         onSubmit={(event) => {
           event.preventDefault()
           if (canSend) submit()
         }}
       >
+        {images.length > 0 && (
+          <ImageStrip
+            images={images}
+            remove={attachments.remove}
+            disabled={disabled || attachments.busy}
+          />
+        )}
+        {attachments.busy && (
+          <p className="image-status" role="status">
+            正在处理图片…
+          </p>
+        )}
+        {attachments.error && (
+          <p className="image-warning" role="alert">
+            {attachments.error}
+          </p>
+        )}
+        {canStop && stop.pending && (
+          <p className="stop-progress" role="status">
+            正在停止生成…
+          </p>
+        )}
         <textarea
           ref={input}
           id="message"
@@ -137,7 +189,7 @@ export function Composer({ input, submit }: Props) {
           rows={1}
           autoComplete="off"
           placeholder={restriction || (current?.projectId ? "输入第一条消息…" : "输入消息，继续对话…")}
-          required
+          required={!images.length}
           disabled={disabled}
           value={text}
           onChange={(event) => {
@@ -155,28 +207,55 @@ export function Composer({ input, submit }: Props) {
             }
           }}
         />
-        <div className="toolbar flex items-center gap-[6px]">
-          {current && <AgentLogo agent={current.agent} />}
-          <strong id="agent">{current && agentName(current)}</strong>
-          {current?.proxyName && (
-            <span id="proxyName" title={current.proxyName}>
-              {current.proxyName}
-            </span>
-          )}
-          {model && (
-            <span id="model" title={(codex ? "会话模型" : "上次使用的模型") + " · " + model}>
-              {model}
-            </span>
-          )}
-          {(codex || value) && (
-            <span id="effort" title={(codex ? "推理强度" : "上次推理强度") + " · " + effort}>
-              {effort}
-            </span>
-          )}
-          <span className="send-hint">Enter 发送，Shift + Enter 换行</span>
-          <Button type="submit" id="send" aria-label="发送消息" title="发送消息" disabled={!canSend}>
-            <ArrowUp />
-          </Button>
+        <div className="composer-actions">
+          <ImagePicker
+            key={current?.id}
+            disabled={disabled || attachments.busy}
+            onPick={attachments.add}
+          />
+          <div className="toolbar flex items-center gap-[6px]">
+            {current && <AgentLogo agent={current.agent} />}
+            <strong id="agent">{current && agentName(current)}</strong>
+            {current?.proxyName && (
+              <span id="proxyName" title={current.proxyName}>
+                {current.proxyName}
+              </span>
+            )}
+            {model && (
+              <span id="model" title={(codex ? "会话模型" : "上次使用的模型") + " · " + model}>
+                {model}
+              </span>
+            )}
+            {(codex || value) && (
+              <span id="effort" title={(codex ? "推理强度" : "上次推理强度") + " · " + effort}>
+                {effort}
+              </span>
+            )}
+            {canStop ? (
+              <Button
+                id="stop"
+                aria-label="停止生成"
+                title="停止生成"
+                disabled={stop.pending}
+                onClick={() => void workspace.stopGeneration()}
+              >
+                <Square size={16} fill="currentColor" />
+              </Button>
+            ) : (
+              <>
+                <span className="send-hint">Enter 发送，Shift + Enter 换行</span>
+                <Button
+                  type="submit"
+                  id="send"
+                  aria-label="发送消息"
+                  title="发送消息"
+                  disabled={!canSend}
+                >
+                  <ArrowUp />
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </form>
     </footer>

@@ -28,6 +28,12 @@ import {
   type Timeline,
 } from "@/features/chat/timeline"
 
+function userImages(turn: Turn) {
+  return (turn.items ?? []).flatMap((item) =>
+    item.type === "userMessage" ? (item.content?.filter((part) => part.type === "image") ?? []) : [],
+  )
+}
+
 function needsLookup(session: Session | undefined, config: ProjectPage) {
   return (
     !session?.projectId ||
@@ -113,18 +119,42 @@ export class Repository {
     let selection: RecordedModel | undefined
     await this.api.read(this.api.historyKey(session), signal, async () => {
       const limit = sync || mode === "queue" ? 3 : undefined
-      const page = await this.api.history(session.id, signal, cursor, limit, sync)
+      // Compact polls carry image markers only. Reuse the full native turn's
+      // URLs or fetch the page once when a new image arrived on another client.
+      const read = async (cursor: Cursor | undefined, limit: number | undefined, compact: boolean) => {
+        const page = await this.api.history(session.id, signal, cursor, limit, compact)
+        if (!compact) return page
+        for (const turn of page.turns) {
+          const markers = userImages(turn)
+          if (!markers.length) continue
+          const known = turn.id && previous.turns.find((t) => t.id === turn.id)
+          const cached = known ? userImages(known) : []
+          if (cached.length !== markers.length)
+            return this.api.history(session.id, signal, cursor, limit)
+          markers.forEach((marker, i) => {
+            marker.url = cached[i].url
+          })
+        }
+        return page
+      }
+      const page = await read(cursor, limit, sync)
       if (session.agent === "dsh" && !cursor && page.model) selection = page
       // A cached chat may still be waiting for native writeback when we
       // switch back to it. Reconcile it just like a manual refresh.
       const awaitingWriteback =
         pending || previous.local.length > 0 || previous.provisional?.length || previous.replacingLatest
-      if (sync || mode === "queue" || (mode !== "older" && awaitingWriteback)) {
+      // Retain previously loaded pages only when the fresh head overlaps the
+      // cached head. Never scan an unbounded gap just to restore a position.
+      const returning =
+        mode === "initial" &&
+        previous.turns[0]?.id &&
+        page.turns.some((t) => t.id === previous.turns[0].id)
+      if (sync || returning || mode === "queue" || (mode !== "older" && awaitingWriteback)) {
         const result = await mergeRecent(
           session,
           previous,
           page,
-          (next) => this.api.history(session.id, signal, next, undefined, true),
+          (next) => read(next, undefined, true),
           pending,
         )
         received = result.received
@@ -152,10 +182,16 @@ export class Repository {
     if (created) this.api.cache.setQueryData(this.api.historyKey(session), emptyTimeline)
   }
 
-  submitted(session: Session, id: string | undefined, prompt: SendInput, text: string) {
+  submitted(
+    session: Session,
+    id: string | undefined,
+    prompt: SendInput & { images?: readonly string[] },
+    text: string,
+    stopped = false,
+  ) {
     this.api.cache.setQueryData(
       this.api.historyKey(session),
-      submitted(this.timeline(session), id, prompt, text),
+      submitted(this.timeline(session), id, prompt, text, stopped),
     )
   }
 }
