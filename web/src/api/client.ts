@@ -17,6 +17,7 @@ const sessionPath = (id: string) => "/sessions/" + encodeURIComponent(id)
 
 export class ApiError extends Error {
   status?: number
+  code?: string
   proxyOffline?: boolean
   offer?: string
   finishedRequest?: string
@@ -34,6 +35,15 @@ export class ApiError extends Error {
       (this.status !== undefined && (this.status < 500 || this.status === 501))
     )
   }
+}
+
+function rejectedImageChunk(err: unknown) {
+  if (!(err instanceof ApiError)) return false
+  return (
+    (err.status === 400 && (err.code === "invalid_body" || err.code === "upload_interrupted")) ||
+    (err.status === 408 && err.code === "upload_timeout") ||
+    (err.status === 413 && err.code === "upload_too_large")
+  )
 }
 
 export const noReply = "本轮已结束，但没有文字回复。请先核对原会话，重新发送会开启新一轮。"
@@ -98,12 +108,18 @@ export class ProxyClient {
     }
   }
 
-  private async request(path: string, signal: AbortSignal, body?: object, creation?: Session) {
+  private async request(
+    path: string,
+    signal: AbortSignal,
+    body?: object,
+    { creation, asBytes }: { creation?: Session; asBytes?: boolean } = {},
+  ) {
+    const json = body && JSON.stringify(body)
     const response = await fetch(api + path, {
       method: body ? "POST" : "GET",
       signal,
       headers: body ? { ...headers, "Content-Type": "application/json" } : headers,
-      body: body && JSON.stringify(body),
+      body: asBytes ? new TextEncoder().encode(json) : json,
     })
     if (response.ok) return response
     const result = await response.json().catch(() => null)
@@ -131,6 +147,7 @@ export class ProxyClient {
     if (historyCheckFailed) reason = "暂时无法核对历史项目，尚未创建会话。请刷新列表后重试。"
     const error = new ApiError(reason)
     error.status = status
+    error.code = result?.code
     error.proxyOffline = proxyOffline
     error.historyCheckFailed = historyCheckFailed
     if (status === 409 && result?.code === "active_writer") error.offer = result.requestId
@@ -165,14 +182,30 @@ export class ProxyClient {
         ? "/projects/" + encodeURIComponent(session.projectId)
         : sessionPath(session.id)) + "/images"
     const ids: string[] = []
+    let size = 384 * 1024
+    const small = 64 * 1024
     for (const image of images) {
       let imageId: string | undefined
       for (let offset = 0; offset < image.length;) {
-        const data = image.slice(offset, offset + 768 * 1024)
-        const response = await this.request(path, signal, { imageId, offset, data })
-        const chunk = await response.json()
+        const data = image.slice(offset, offset + size)
+        let response: Response
+        try {
+          const part = { imageId, offset, data }
+          // Keep JSON on the wire but avoid the browser's string upload path
+          // on fallback, including when the whole image fits in one chunk.
+          response = await this.request(path, signal, part, { asBytes: size === small })
+        } catch (err) {
+          // Only these gateway rejections occur before forwarding. Never replay
+          // an ambiguous request, an accepted chunk or the actual message.
+          signal.throwIfAborted()
+          if (size === small || !rejectedImageChunk(err)) throw err
+          size = small
+          continue
+        }
+        const chunk = await response.json().catch(() => null)
+        signal.throwIfAborted()
         if (
-          typeof chunk.imageId !== "string" ||
+          typeof chunk?.imageId !== "string" ||
           !/^[0-9a-f]{32}$/.test(chunk.imageId) ||
           (imageId && imageId !== chunk.imageId) ||
           chunk.offset !== offset + data.length
@@ -191,7 +224,7 @@ export class ProxyClient {
     const path = session.projectId
       ? "/projects/" + encodeURIComponent(session.projectId) + "/sessions"
       : sessionPath(session.id) + "/messages"
-    return this.request(path, signal, data, session.projectId ? session : undefined)
+    return this.request(path, signal, data, { creation: session.projectId ? session : undefined })
   }
 
   async stop(id: string, data: StopInput, signal: AbortSignal) {
