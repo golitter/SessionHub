@@ -270,6 +270,7 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
 
   // Alpha shares its HOME between agents. Beta has another Codex with
   // identical native session IDs, initial project path and project name.
+  const outputIds = new Set();
   for (const p of proxies) {
     const source = p.name + " · " + (p.agent === "dsh" ? "DSH" : "Codex");
     const parent = path.join(home(p), ".sessionhub", p.agent);
@@ -310,6 +311,59 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
         .filter({ hasText: p.tokenEnv + " fresh" + n })
         .waitFor();
       assert.doesNotMatch(await page.locator("aside").innerText(), new RegExp(path.basename(fresh.cwd)));
+      if (n === 1) {
+        // Same native session ID and output names on three distinct sources.
+        const report = "# Report from " + p.tokenEnv;
+        fs.writeFileSync(path.join(fresh.cwd, "report.md"), report);
+        fs.writeFileSync(path.join(fresh.cwd, "summary.py"), "print(42)");
+        const document = await browser.newPage();
+        await document.setContent("<h1>Test output</h1><p style='break-before:page'>Second page</p>");
+        await document.pdf({ path: path.join(fresh.cwd, "report.pdf") });
+        await document.close();
+        await input.fill("generate report");
+        await button("发送消息").click();
+        await button("预览 report.md").waitFor();
+        await button("预览 report.md").click();
+        const drawer = page.locator(".output-drawer");
+        const control = (name) => drawer.getByRole("button", { name, exact: true });
+        await drawer.getByRole("heading", { name: report.slice(2), exact: true }).waitFor();
+        await control("源码").click();
+        await drawer.getByText(report, { exact: true }).waitFor();
+        await page.keyboard.press("Escape");
+        const [download] = await Promise.all([page.waitForEvent("download"), button("下载 report.md").click()]);
+        assert.equal(download.suggestedFilename(), "report.md");
+        assert.equal(fs.readFileSync(await download.path(), "utf8"), report);
+        await button("预览 summary.py").click();
+        await control("复制代码").waitFor();
+        assert.match(await drawer.innerText(), /print\(42\)/);
+        await page.keyboard.press("Escape");
+        await button("预览 report.pdf").click();
+        await drawer.locator("canvas").waitFor();
+        await control("下一页").click();
+        await drawer.getByText(/2\s*\/\s*2/).first().waitFor();
+        await control("放大").click();
+        await page.keyboard.press("Escape");
+        await drawer.waitFor({ state: "hidden" });
+        const current = (await sessions()).sessions.find(
+          (s) => s.proxyId === p.proxyId && s.agent === p.agent && s.nativeId === "fresh1",
+        );
+        const route = "sessions/" + current.id;
+        const history = await (await request(route + "/history?view=messages")).json();
+        const files = history.turns.flatMap((t) => t.files || []);
+        assert.deepEqual(files.map((f) => f.name).sort(), ["report.md", "report.pdf", "summary.py"]);
+        const card = files.find((f) => f.name === "report.md");
+        assert.equal(card.kind, "markdown");
+        const response = await request(route + "/files?id=" + card.id);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        const output = await response.json();
+        assert.equal(output.sessionId, current.id);
+        assert.equal(output.id, card.id);
+        assert.equal(Buffer.from(output.data, "base64").toString(), report);
+        for (const previous of outputIds) {
+          await request(route + "/files?id=" + previous, undefined, undefined, 404);
+        }
+        outputIds.add(card.id);
+      }
     }
     // The project action must work with or without an explicit -project.
     assert.ok(from(list, p).historyProjectId);

@@ -42,6 +42,8 @@ def blocks(text):
 
 
 def reply(text):
+    if text == "generate report":
+        return "Created [report](report.md), `summary.py` and [PDF](report.pdf)."
     return f"{worker} replied to {text}"
 
 
@@ -80,6 +82,8 @@ def codex():
                     if not p.get("cwd") or p["cwd"] == session["cwd"]
                 ]
             }
+        elif method == "thread/read":
+            result = {"thread": {"id": sid, "cwd": sessions[sid]["cwd"]}}
         elif method == "thread/turns/list":
             turns = [turn(n, text) for n, (text, _) in enumerate(sessions[sid]["rows"])]
             for n, row in enumerate(sessions[sid]["rows"]):
