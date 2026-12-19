@@ -89,3 +89,21 @@ func TestImageUploadExpiredAndCorrupt(t *testing.T) {
 		}
 	}
 }
+
+func TestSmallMobileChunks(t *testing.T) {
+	var store imageStore
+	value := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(make([]byte, session.MaxImageBytes))
+	var p imageChunk
+	for p.Offset < len(value) {
+		p.Data = value[p.Offset:min(p.Offset+64<<10, len(value))]
+		var err error
+		p.ID, p.Offset, err = store.append("projects/a", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	imgs, err := store.take("projects/a", []string{p.ID})
+	if err != nil || len(imgs) != 1 || imgs[0].DataURL != value {
+		t.Fatal("incorrect image assembly")
+	}
+}

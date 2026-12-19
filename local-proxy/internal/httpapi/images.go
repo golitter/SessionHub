@@ -77,7 +77,7 @@ func (s *imageStore) append(target string, part imageChunk) (string, int, error)
 		})
 	}
 	u := s.uploads[id]
-	if u == nil || u.target != target || !now.Before(u.expires) || u.data.Len() != part.Offset || u.chunks >= 8 ||
+	if u == nil || u.target != target || !now.Before(u.expires) || u.data.Len() != part.Offset || u.chunks >= 48 ||
 		part.Offset+len(part.Data) > base64.StdEncoding.EncodedLen(session.MaxImageBytes)+32 {
 		return "", 0, invalid
 	}

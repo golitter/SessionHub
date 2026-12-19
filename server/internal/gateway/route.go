@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 
 	"sessionhub/internal/bridge"
@@ -38,6 +39,20 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 			var err error
 			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, bridge.MaxBody))
 			if err != nil || !json.Valid(body) {
+				if action == "images" {
+					var limit *http.MaxBytesError
+					switch {
+					case errors.As(err, &limit):
+						fail(w, 413, "upload_too_large", "图片分块超过 1 MiB，请刷新网页后重试")
+					case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded):
+						fail(w, 408, "upload_timeout", "图片上传超时，请检查网络后重试")
+					case err != nil:
+						fail(w, 400, "upload_interrupted", "图片上传中断，请检查网络后重试")
+					default:
+						fail(w, 400, "invalid_body", "图片分块格式异常，请更换浏览器后重试")
+					}
+					return
+				}
 				fail(w, 400, "invalid_body", "provide a JSON object up to 1 MiB")
 				return
 			}
