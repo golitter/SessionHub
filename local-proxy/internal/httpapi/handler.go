@@ -20,6 +20,7 @@ import (
 const responseWriteTimeout = 15 * time.Second
 
 type api struct {
+	outputs    outputStore
 	images     imageStore
 	adapter    session.Adapter
 	projects   []Project
@@ -54,6 +55,7 @@ func NewRoutes(adapter session.Adapter, projects ...Project) http.Handler {
 	mux.HandleFunc("POST /api/v1/projects/{id}/sessions", api.start)
 	mux.HandleFunc("GET /api/v1/sessions", api.list)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/history", api.history)
+	mux.HandleFunc("GET /api/v1/sessions/{id}/files", api.output)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", api.send)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/queue", api.enqueue)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/stop", api.stop)
@@ -94,6 +96,9 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	result, err := a.adapter.ListSessions(r.Context(), query.Get("cwd"), page)
 	if err == nil && a.workspaces != nil {
 		result.Sessions = a.workspaces.decorate(result.Sessions)
+		if query.Get("cwd") == "" {
+			a.outputs.observe(result.Sessions)
+		}
 	}
 	writeResult(w, result, err)
 }
@@ -126,7 +131,12 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil && (view == "messages" || images) {
-		result, err = messageView(result, images)
+		var outputs *outputListing
+		if !images && result.SessionID == sessionID && (a.workspaces != nil || len(a.projects) > 0) {
+			outputs = &outputListing{api: a, ctx: r.Context(), id: sessionID, page: page}
+			defer outputs.close()
+		}
+		result, err = messageView(result, images, outputs)
 	}
 	writeResult(w, result, err)
 }

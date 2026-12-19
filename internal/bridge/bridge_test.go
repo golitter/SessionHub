@@ -31,3 +31,16 @@ func TestValidID(t *testing.T) {
 		t.Error("invalid proxy ID rules")
 	}
 }
+
+func TestOutputRoute(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const path = "/api/v1/sessions/x/files?id=" + key
+	if !Allowed("GET", path) || Allowed("POST", path) || Allowed("GET", "/api/v1/projects/x/files?id="+key) {
+		t.Fatal("unexpected file route permissions")
+	}
+	for _, suffix := range []string{"", "?path=test", "?id=ABC", "?id=" + key + "&id=" + key, "?id=" + key + "&path=x"} {
+		if Allowed("GET", "/api/v1/sessions/x/files"+suffix) {
+			t.Error(suffix)
+		}
+	}
+}

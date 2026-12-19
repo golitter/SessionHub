@@ -35,7 +35,7 @@ type visibleMessage struct {
 	RequestID string        `json:"requestId,omitempty"`
 }
 
-func messageView(page session.HistoryPage, images bool) (session.HistoryPage, error) {
+func messageView(page session.HistoryPage, images bool, outputs *outputListing) (session.HistoryPage, error) {
 	rawTurns := page.Turns
 	page.Turns = make([]json.RawMessage, len(rawTurns))
 	for i, raw := range rawTurns {
@@ -44,6 +44,7 @@ func messageView(page session.HistoryPage, images bool) (session.HistoryPage, er
 			return page, err
 		}
 		rawItems := turn.Items
+		var files []outputFile
 		turn.Items = make([]json.RawMessage, 0)
 		for _, data := range rawItems {
 			// Native tool records can have incompatible text/content shapes.
@@ -59,6 +60,9 @@ func messageView(page session.HistoryPage, images bool) (session.HistoryPage, er
 			var item visibleMessage
 			if err := json.Unmarshal(data, &item); err != nil {
 				return page, err
+			}
+			if item.Type == "agentMessage" {
+				files = outputs.add(turn.ID, item.Text, files)
 			}
 			item.Content = slices.DeleteFunc(item.Content, func(c messageText) bool { return c.Type != "image" && (images || c.Type != "text") })
 			if images {
@@ -77,7 +81,12 @@ func messageView(page session.HistoryPage, images bool) (session.HistoryPage, er
 			}
 			turn.Items = append(turn.Items, encoded)
 		}
-		encoded, err := json.Marshal(turn)
+		// Ignore any native files field. Only proxy-verified handles can
+		// enter the compact history consumed by the browser.
+		encoded, err := json.Marshal(struct {
+			messageTurn
+			Files []outputFile `json:"files,omitempty"`
+		}{turn, files})
 		if err != nil {
 			return page, err
 		}

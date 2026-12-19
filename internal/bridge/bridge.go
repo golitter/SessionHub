@@ -41,6 +41,11 @@ func ValidRequest(method, path string, body []byte) bool {
 	return len(path) <= MaxPath && len(body) <= MaxBody && (method != "GET" || len(body) == 0) && Allowed(method, path)
 }
 
+// Output requests carry a single opaque handle, never a filesystem path.
+var fileQuery = regexp.MustCompile("^id=[0-9a-f]{64}$")
+
+func ValidFileQuery(raw string) bool { return fileQuery.MatchString(raw) }
+
 func Allowed(method, path string) bool {
 	u, err := url.ParseRequestURI(path)
 	if err != nil || u.IsAbs() || u.Host != "" || strings.Contains(path, "#") || !strings.HasPrefix(path, "/api/v1/") {
@@ -67,6 +72,9 @@ func Allowed(method, path string) bool {
 	case "projects":
 		return method == "POST" && parts[2] == "sessions"
 	case "sessions":
+		if parts[2] == "files" {
+			return method == "GET" && ValidFileQuery(u.RawQuery)
+		}
 		return method == "GET" && parts[2] == "history" || method == "POST" && (parts[2] == "messages" || parts[2] == "queue" || parts[2] == "stop")
 	}
 	return false
