@@ -1,0 +1,59 @@
+#approval {
+  display: flex;
+  flex-direction: column;
+  max-height: min(58dvh, 520px);
+  min-height: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+  gap: 8px;
+}
+.approval-heading,
+.approval-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.approval-heading span {
+  color: var(--second);
+  font-size: 13px;
+}
+.approval-details {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--side);
+}
+.approval-details pre {
+  white-space: pre-wrap;
+  margin-top: 8px;
+}
+.approval-risk {
+  font-size: 13px;
+  color: var(--error);
+}
+.approval-actions button {
+  padding: 0 10px;
+  min-height: 40px;
+  border: 1px solid var(--border);
+}
+.approval-actions button:first-child {
+  margin-right: auto;
+}
+@media (max-height: 560px) {
+  #approval {
+    max-height: none;
+    padding: 6px;
+    gap: 4px;
+  }
+  #approval + footer #message {
+    display: none;
+  }
+}

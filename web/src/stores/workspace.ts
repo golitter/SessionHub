@@ -1,6 +1,14 @@
 import { createStore } from "zustand/vanilla"
 import { ApiError, failure } from "@/api/client"
-import type { Cursor, Project, RecordedModel, Session, StopInput } from "@/api/types"
+import type {
+  ApprovalRequest,
+  ApprovalDecision,
+  Cursor,
+  Project,
+  RecordedModel,
+  Session,
+  StopInput,
+} from "@/api/types"
 import { createLogin, type LockReason } from "@/features/auth/login"
 import { enqueue, sendMessage, type LiveEvent } from "@/features/chat/delivery"
 import { Outbox } from "@/features/chat/outbox"
@@ -30,6 +38,7 @@ interface View {
   reading: boolean
   history: "loading" | "failed" | "ready"
   sending?: "send" | "queue"
+  approval?: { request: ApprovalRequest; status?: string }
   stop?: { id: string; data: StopInput; pending: boolean }
   listError: string
   notice: string
@@ -482,6 +491,42 @@ export class Workspace {
     }
   }
 
+  async decide(request: ApprovalRequest, decision: ApprovalDecision) {
+    const task = this.sendTask
+    const { approval, current, connected, sending, stop } = this.view
+    if (
+      !task ||
+      task.signal.aborted ||
+      !connected ||
+      sending !== "send" ||
+      stop?.pending ||
+      current?.id !== request.sessionId ||
+      approval?.request !== request ||
+      approval.status ||
+      Date.now() >= request.expiresAt ||
+      (decision === "accept" && !request.allowOnce) ||
+      (decision === "turn" && !request.approval.allowTurn)
+    )
+      return
+
+    // The stream can resolve this prompt and issue another before the POST
+    // returns. A late receipt must never dismiss or alter the next prompt.
+    this.set({ approval: { request, status: "正在提交…" } })
+    let status = "已提交，等待助手继续…"
+    try {
+      await withReadBudget(task.signal, 15000, (signal) =>
+        this.repo.api.approve(request, decision, signal),
+      )
+    } catch (error) {
+      status =
+        error instanceof ApiError && error.status === 409
+          ? "审批已失效"
+          : "审批结果未知，请等待本轮结果。"
+    }
+    if (this.sendTask === task && this.view.approval?.request === request)
+      this.set({ approval: { request, status } })
+  }
+
   async submit(live?: (event: LiveEvent) => void) {
     const { current, connected, missing, history } = this.view
     if (
@@ -515,6 +560,10 @@ export class Workspace {
       live ? 330000 : 30000,
     )
     const delivery = {
+      approval: (request?: ApprovalRequest) => {
+        if (this.sendTask === task && !task.signal.aborted)
+          this.set({ approval: request ? { request } : undefined })
+      },
       allowStop: (id: string, data: StopInput) => {
         if (this.sendTask === task && !this.view.stop && this.view.current?.id === id)
           this.set({ stop: { id, data, pending: false } })
@@ -541,7 +590,7 @@ export class Workspace {
       clearTimeout(timer)
       if (this.sendTask === task) {
         this.sendTask = undefined
-        this.set({ sending: undefined, stop: undefined })
+        this.set({ sending: undefined, stop: undefined, approval: undefined })
         this.scheduleQueue()
         // Only native history can attest to output files. Bring the next
         // cancellable compact poll forward once after a successful stream.

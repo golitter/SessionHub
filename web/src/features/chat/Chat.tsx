@@ -7,6 +7,7 @@ import { examples } from "@/features/projects/examples"
 import { Question, Answer, HistoryTurn } from "./Message"
 import { CopyFeedback } from "./CopyButton"
 import { Composer } from "./Composer"
+import { ApprovalCard } from "./ApprovalCard"
 import { Welcome } from "./Welcome"
 import { useStream } from "./useStream"
 import { visibleTurn } from "./timeline"
@@ -56,7 +57,7 @@ function UploadStatus({ image, count, uploadedBytes, totalBytes }: ImageUploadPr
 
 export default function Chat({ choose, input, mobile }: Props) {
   const workspace = useWorkspace()
-  const { current, history, reading, sending } = useView((s) => s)
+  const { current, history, reading, sending, approval } = useView((s) => s)
   const timeline = useTimeline(current)
   const example = workspace.preview ? examples.find((s) => s.id === current?.id) : undefined
   const { live, send } = useStream()
@@ -185,6 +186,7 @@ export default function Chat({ choose, input, mobile }: Props) {
           </IconButton>
         </div>
       )}
+      {approval && <ApprovalCard key={approval.request.approvalToken} {...approval} />}
       <Composer
         input={input}
         submit={async () => {

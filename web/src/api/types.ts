@@ -2,6 +2,7 @@ export type Agent = "codex" | "dsh"
 export type Cursor = string | null | undefined
 
 export interface ProxyStatus {
+  approvals?: boolean
   proxyId: string
   name: string
   agent: Agent
@@ -59,6 +60,7 @@ export interface SessionPage {
 }
 
 export interface ProjectPage {
+  approvals?: boolean
   projects: Project[]
   assistants?: Project[]
   proxies?: ProxyStatus[]
@@ -111,7 +113,31 @@ export interface SendInput {
 
 export type StopInput = { stopToken: string } & ({ turnId: string } | { requestId: string })
 
+export type ApprovalDecision = "accept" | "decline" | "turn"
+
+export interface Approval {
+  kind: "file" | "command" | "permissions"
+  title: string
+  detail: string
+  cwd: string
+  reason: string
+  allowTurn: boolean
+  timeoutSeconds: number
+}
+
+export interface ApprovalRequest {
+  sessionId: string
+  approvalToken: string
+  approval: Approval
+  allowOnce: boolean
+  expiresAt: number
+  turnId?: string
+  requestId?: string
+}
+
 export interface ReplyEvent extends Model, Source {
+  approvalToken?: string
+  approval?: Approval
   stopToken?: string
   type?: string
   sessionId?: string

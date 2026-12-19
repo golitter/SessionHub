@@ -1,8 +1,8 @@
 import { ApiError, failure, type ImageUploadProgress } from "@/api/client"
 import { readReply } from "@/api/stream"
-import type { Session, StopInput } from "@/api/types"
+import type { ApprovalRequest, Session, StopInput } from "@/api/types"
 import type { Repository } from "@/features/sessions/repository"
-import { rememberSession } from "@/features/sessions/catalog"
+import { rememberSession, supportsApprovals } from "@/features/sessions/catalog"
 import type { Outbox } from "./outbox"
 
 export type LiveEvent =
@@ -13,6 +13,7 @@ export type LiveEvent =
   | { type: "end" }
 
 interface Delivery {
+  approval?: (request?: ApprovalRequest) => void
   allowStop?: (id: string, data: StopInput) => void
   session: Session
   text: string
@@ -24,7 +25,7 @@ interface Delivery {
 // Submit once. A created native ID is authoritative even if the first turn
 // fails later. Switch the retry target before reading any subsequent events.
 export async function sendMessage(
-  { session, text, outbox, repo, signal, allowStop }: Delivery,
+  { session, text, outbox, repo, signal, allowStop, approval }: Delivery,
   live: (event: LiveEvent) => void,
   select: (current: Session) => void,
 ): Promise<string> {
@@ -44,12 +45,22 @@ export async function sendMessage(
         return "图片上传失败，消息尚未发送。" + failure(error)
       }
     }
-    const response = await repo.api.send(session, imageIds ? { ...data, imageIds } : data, signal)
+    const enabled = approval && supportsApprovals(repo.listing, session)
+    const response = await repo.api.send(
+      session,
+      {
+        ...data,
+        ...(imageIds && { imageIds }),
+        ...(enabled && { approvals: true }),
+      },
+      signal,
+    )
     signal.throwIfAborted()
     const result = await readReply(
       response,
       session,
       {
+        approval: enabled ? approval : undefined,
         update(answer) {
           if (!signal.aborted) live({ type: "delta", answer })
         },

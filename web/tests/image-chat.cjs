@@ -111,7 +111,7 @@ module.exports = function imageChat({ open, connect, stream, accepted, completed
     delivery.resolve();
     await page.getByText("已看图", { exact: true }).waitFor();
     assert.deepEqual(uploads, [{ offset: 0, data: screenshot }]);
-    assert.deepEqual(posts, [{ text: "看看截图", imageIds: [imageId] }]);
+    assert.deepEqual(posts, [{ text: "看看截图", imageIds: [imageId], approvals: true }]);
     assert.equal(await page.locator("#composer .image-strip").count(), 0);
     await page.route("**/A/history*", route => route.fulfill({ json: {
       sessionId: "A", turns: [{ id: "t2", status: "completed", items: [

@@ -1,6 +1,8 @@
 import { QueryClient, type QueryKey } from "@tanstack/react-query"
 import { decodeOutput } from "./outputFiles"
 import type {
+  ApprovalDecision,
+  ApprovalRequest,
   Cursor,
   HistoryPage,
   OutputFile,
@@ -127,11 +129,16 @@ export class ProxyClient {
     path: string,
     signal: AbortSignal,
     body?: object,
-    { creation, asBytes, file }: { creation?: Session; asBytes?: boolean; file?: boolean } = {},
+    {
+      creation,
+      asBytes,
+      file,
+      approval,
+    }: { creation?: Session; asBytes?: boolean; file?: boolean; approval?: boolean } = {},
   ) {
     const json = body && JSON.stringify(body)
     const response = await fetch(api + path, {
-      ...(file && { mode: "same-origin", redirect: "error", cache: "no-store" }),
+      ...((file || approval) && { mode: "same-origin", redirect: "error", cache: "no-store" }),
       method: body ? "POST" : "GET",
       signal,
       headers: body ? { ...headers, "Content-Type": "application/json" } : headers,
@@ -268,11 +275,29 @@ export class ProxyClient {
     return ids
   }
 
-  send(session: Session, data: SendInput & { imageIds?: string[] }, signal: AbortSignal) {
+  send(
+    session: Session,
+    data: SendInput & { imageIds?: string[]; approvals?: true },
+    signal: AbortSignal,
+  ) {
     const path = session.projectId
       ? "/projects/" + encodeURIComponent(session.projectId) + "/sessions"
       : sessionPath(session.id) + "/messages"
     return this.request(path, signal, data, { creation: session.projectId ? session : undefined })
+  }
+
+  async approve(request: ApprovalRequest, decision: ApprovalDecision, signal: AbortSignal) {
+    const { sessionId, approvalToken, turnId, requestId } = request
+    const response = await this.request(
+      sessionPath(sessionId) + "/approval",
+      signal,
+      { approvalToken, turnId, requestId, decision },
+      { approval: true },
+    )
+    const receipt = await response.json()
+    signal.throwIfAborted()
+    if (response.status !== 202 || receipt?.sessionId !== sessionId || receipt.accepted !== true)
+      throw new Error("未能确认审批结果")
   }
 
   async stop(id: string, data: StopInput, signal: AbortSignal) {

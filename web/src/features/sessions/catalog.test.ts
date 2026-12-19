@@ -9,6 +9,7 @@ import {
   projectDraft,
   restoreSession,
   sourceKey,
+  supportsApprovals,
   withProjects,
 } from "./catalog"
 
@@ -172,4 +173,18 @@ it("does not revive withdrawn configured directories from an old second page", (
   expect(creationProjects(refreshed).map((p) => p.id)).toEqual(["first"])
   const current = mergeListing(list, { ...page, sessions: [first, last] }, false, true, { projects: [] })
   expect(creationProjects(current).map((p) => p.id)).toEqual(["first", "old"])
+})
+
+it("requires /projects approval support on both the gateway and the matching source", () => {
+  const session = { ...codex, id: "one", title: "first", cwd: "/work" }
+  const page = { sessions: [session], proxies: [codex, { ...dsh, approvals: true }] }
+  const config = { projects: [], approvals: true, proxies: [dsh, { ...codex, approvals: true }] }
+  const list = { ...page, confirmed: 1, ...withProjects(page, config) }
+  expect(supportsApprovals(list, session)).toBe(true)
+  expect(supportsApprovals(list, { ...session, agent: "dsh" })).toBe(false)
+  expect(supportsApprovals({ ...list, approvals: false }, session)).toBe(false)
+  const direct = { ...session, proxyId: undefined }
+  expect(supportsApprovals(list, direct)).toBe(false)
+  expect(supportsApprovals({ ...list, proxies: undefined }, direct)).toBe(true)
+  expect(supportsApprovals({ ...list, proxies: undefined }, session)).toBe(false)
 })

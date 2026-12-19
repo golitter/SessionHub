@@ -1,7 +1,9 @@
 import { ApiError } from "./client"
-import type { ReplyEvent, Session } from "./types"
+import { approvalStream } from "./approval"
+import type { ApprovalRequest, ReplyEvent, Session } from "./types"
 
 interface Observer {
+  approval?(request?: ApprovalRequest): void
   created(event: ReplyEvent): Session
   accepted(event: ReplyEvent): void
   update(text: string): void
@@ -17,6 +19,8 @@ export async function readReply(
 ) {
   if (!response.body) throw new Error("回复中断，请刷新对话核对发送结果")
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  const approvals = approvalStream(observer.approval)
+  let submitted = requestId
   let buffer = "",
     partial = "",
     final = ""
@@ -48,6 +52,7 @@ export async function readReply(
         if (session.projectId) {
           if (event.type !== "session.created") throw new Error("未收到新会话 ID，请刷新列表核对。")
           session = observer.created(event)
+          submitted = event.requestId
           continue
         }
         if (event.type === "session.created") throw new Error("收到重复的新会话 ID，请刷新列表核对。")
@@ -62,8 +67,18 @@ export async function readReply(
           if (turnId && turnId !== id) throw new Error("收到其他轮次的回复，已停止读取")
           turnId = id
         }
-        if (event.type === "turn.accepted") observer.accepted(event)
-        if (event.type === "turn.error" || event.method === "turn/completed") terminal = event
+        if (event.type === "turn.accepted") {
+          approvals.accept(event, session, submitted)
+          observer.accepted(event)
+        }
+        if (event.type === "approval.requested" || event.type === "approval.resolved") {
+          approvals.receive(event, session)
+          continue
+        }
+        if (event.type === "turn.error" || event.method === "turn/completed") {
+          approvals.clear()
+          terminal = event
+        }
         if (event.method === "item/agentMessage/delta") {
           partial += params.delta || ""
           observer.update(final + partial)
@@ -77,6 +92,7 @@ export async function readReply(
       if (done) break
     }
   } finally {
+    approvals.clear()
     void reader.cancel().catch(() => {})
     reader.releaseLock()
   }

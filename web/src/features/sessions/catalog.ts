@@ -1,6 +1,7 @@
 import type { Agent, Project, ProjectPage, ProxyStatus, Session, SessionPage, Source } from "@/api/types"
 
 export interface Listing extends SessionPage {
+  approvals?: boolean
   projects: Project[]
   assistants?: Project[]
   proxies?: SourceStatus[]
@@ -178,11 +179,20 @@ export async function restoreSession(
 export function withProjects(page: SessionPage, config: ProjectPage) {
   const proxies = page.proxies?.map((proxy) => ({
     ...proxy,
+    approvals: statusFor(proxy, config.proxies)?.approvals === true,
     projectError: statusFor(proxy, config.proxies)?.error,
   }))
   const projects = config.projects.filter((p) => !offline(p, proxies))
   const assistants = config.assistants?.filter((p) => p.independent && p.id && !offline(p, proxies))
-  return { proxies, projects, assistants }
+  return { proxies, projects, assistants, approvals: config.approvals === true }
+}
+
+// Both the gateway and the selected adapter must advertise support in /projects.
+export function supportsApprovals(list: Listing, session: Session) {
+  if (!list.approvals) return false
+  if (!session.proxyId) return !list.proxies
+  const source = statusFor(session, list.proxies)
+  return source?.approvals === true && source.online && !source.projectError
 }
 
 export function mergeListing(
