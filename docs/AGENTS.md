@@ -23,6 +23,7 @@
 
 ## 文档索引
 
+- [使用与部署指南](guides/usage.md) — 查阅网页操作、代理配置、多机部署和命令行示例。
 - [功能规划](TODOs.md) — 新增功能或调整验收条件时，更新对应条目。
 - [启动邮件配置](../local-proxy/docs/startup-mail.md) — 选择已有的 Agently 工作区，配置收发地址并排查通知失败。
 - [会话 HTTP 接口](reference/session-api.md) — 查阅登录、分页、发送事件、排队确认与断线重试的约定。

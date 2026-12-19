@@ -1,10 +1,10 @@
 # SessionHub 会话 HTTP 接口
 
-基础路径为 `/api/v1`，例如下表中的 `POST /mail-login` 对应 `POST /api/v1/mail-login`。以下默认描述直连模式。[统一后端](#统一后端)沿用这些业务接口，另有来源、登录和分页约定。每个本机代理进程只服务一个助手，默认使用 Codex。连接到同一助手和数据目录的多个进程可能看到同一批原生会话。浏览器登录、登录码、临时令牌、排队确认和代理的并发写入限制按进程管理。启动方法见 [README](../../README.md#启动本地-http-接口)。
+基础路径为 `/api/v1`，例如下表中的 `POST /mail-login` 对应 `POST /api/v1/mail-login`。以下默认描述直连模式。[统一后端](#统一后端)沿用这些业务接口，另有来源、登录和分页约定。每个本机代理进程只服务一个助手，默认使用 Codex。连接到同一助手和数据目录的多个进程可能看到同一批原生会话。浏览器登录、登录码、临时令牌、排队确认和代理的并发写入限制按进程管理。启动方法见 [README](../guides/usage.md#启动本地-http-接口)。
 
 ## 统一后端
 
-在仓库根目录运行 `go run ./server/cmd/sessionhub-server -config FILE`，或编译后运行 `sessionhub-server`。启动及连接示例见[从一个网页连接多台代理](../../README.md#从一个网页连接多台代理)。
+在仓库根目录运行 `go run ./server/cmd/sessionhub-server -config FILE`，或编译后运行 `sessionhub-server`。启动及连接示例见[从一个网页连接多台代理](../guides/usage.md#从一个网页连接多台代理)。
 
 | 参数或配置 | 行为 |
 | --- | --- |
@@ -45,7 +45,7 @@
 
 ## 登录与连接
 
-[网页入口](../../web/embed.go)与 [API 处理器](../../local-proxy/internal/httpapi/handler.go)在[启动时](../../local-proxy/cmd/sessionhub/main.go)组合。构建网页后，`GET /` 和 `GET /web/` 返回同一入口，`/web/` 下的静态文件可直接读取。开发时可用 [Vite 转发同源请求](../../README.md#单独开发网页)。未登录时显示登录页，可主动选择浏览只读示例。项目和会话数据均需登录。凭据不放在 URL 中。代理使用 HTTP，局域网访问仅适用于可信网络。
+[网页入口](../../web/embed.go)与 [API 处理器](../../local-proxy/internal/httpapi/handler.go)在[启动时](../../local-proxy/cmd/sessionhub/main.go)组合。构建网页后，`GET /` 和 `GET /web/` 返回同一入口，`/web/` 下的静态文件可直接读取。开发时可用 [Vite 转发同源请求](../guides/usage.md#单独开发网页)。未登录时显示登录页，可主动选择浏览只读示例。项目和会话数据均需登录。凭据不放在 URL 中。代理使用 HTTP，局域网访问仅适用于可信网络。
 
 网页向同一来源的 `/browser-session` 和后续业务请求添加 `X-SessionHub: web`。若请求带有 `Origin`，它必须与代理来源一致。若带有 `Sec-Fetch-Site`，值必须为 `same-origin`。浏览器通过 Cookie 恢复登录。其他客户端可直接在项目和会话请求头传 `Authorization: Bearer TOKEN`，其中 `TOKEN` 为主令牌或通过 `/mail-login` 换取的临时令牌。显式传入无效 Bearer 时，即使已有 Cookie 也返回 `401`。
 
@@ -63,7 +63,7 @@
 
 ## 可选项目与新建会话
 
-`GET /projects` 返回可新建独立会话的 `assistants` 和按[启动配置](../../README.md#配置可新建会话的项目)排序的可用 `projects`。每次读取会核对预设目录。被移走或替换的目录从结果中暂时移除，原目录恢复后重新列出。单个代理服务一个助手，统一入口合并各在线来源。没有可用项目时 `projects` 为空数组，仍可使用助手入口。旧版代理可能不返回 `assistants`。
+`GET /projects` 返回可新建独立会话的 `assistants` 和按[启动配置](../guides/usage.md#配置可新建会话的项目)排序的可用 `projects`。每次读取会核对预设目录。被移走或替换的目录从结果中暂时移除，原目录恢复后重新列出。单个代理服务一个助手，统一入口合并各在线来源。没有可用项目时 `projects` 为空数组，仍可使用助手入口。旧版代理可能不返回 `assistants`。
 
 ```json
 {
@@ -238,7 +238,7 @@ Codex 的 `turn/start` 可能在代理取得轮次 ID 前已经执行。此时 H
 
 ## Codex 占用与排队
 
-Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../../README.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，纯文本 `/messages` 返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。共享模式在恢复前和恢复后检查状态。读到 `systemError` 时，会在同一连接查询最新一轮的状态。只有该轮有 ID 且确认为 `failed`，才允许继续当前手动发送，不会重发上一轮。若无法确认空闲则暂停直接发送。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
+Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[共享服务模式](../guides/usage.md#让-codex-桌面端收到新会话通知)在提交前读到 `active` 状态时，纯文本 `/messages` 返回带 `code=active_writer` 的 HTTP `409`。此时消息尚未提交。共享模式在恢复前和恢复后检查状态。读到 `systemError` 时，会在同一连接查询最新一轮的状态。只有该轮有 ID 且确认为 `failed`，才允许继续当前手动发送，不会重发上一轮。若无法确认空闲则暂停直接发送。其他 `-32600` 错误和 `turn/start` 阶段的失败不会生成排队确认。下例的确认值只作示意。
 
 ```json
 {"code":"active_writer","error":"…","requestId":"confirmation-a"}

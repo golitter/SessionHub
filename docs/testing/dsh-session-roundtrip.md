@@ -64,7 +64,7 @@ try {
 
 ## 网页只读检查
 
-准备有普通会话、子会话和空白会话的独立 `DSH_HOME`，按 [DSH 启动步骤](../../README.md#试用本地-dsh-代理)配置启动器，按[源码运行说明](../../README.md#在浏览器中续聊)安装网页依赖。在仓库根目录的 Bash 里运行以下命令。代理随机选择本机端口并关闭启动邮件。
+准备有普通会话、子会话和空白会话的独立 `DSH_HOME`，按 [DSH 启动步骤](../guides/usage.md#试用本地-dsh-代理)配置启动器，按[源码运行说明](../guides/usage.md#在浏览器中续聊)安装网页依赖。在仓库根目录的 Bash 里运行以下命令。代理随机选择本机端口并关闭启动邮件。
 
 ```sh
 pnpm --dir web build
@@ -93,7 +93,7 @@ SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -agent dsh 
    dsh --profile web --no-open --host 127.0.0.1 --port 0
    ```
 
-4. 按 [Windows 验收](../../README.md#windows-验收)编译代理，在放有 `sessionhub.exe` 的目录中打开 PowerShell。将 `SESSION_ID_A` 换成 A 的原 ID。先执行列表和历史命令，确认旧消息包含 `LOCAL-CHECK-A` 后再执行两次发送。两次使用同一个请求 ID。重新打开桌面版后，相比本步骤开始时，A 只能多一轮问答，B 的消息数不变。每次从头复跑时重新生成请求 ID。
+4. 按 [Windows 验收](../guides/usage.md#windows-验收)编译代理，在放有 `sessionhub.exe` 的目录中打开 PowerShell。将 `SESSION_ID_A` 换成 A 的原 ID。先执行列表和历史命令，确认旧消息包含 `LOCAL-CHECK-A` 后再执行两次发送。两次使用同一个请求 ID。重新打开桌面版后，相比本步骤开始时，A 只能多一轮问答，B 的消息数不变。每次从头复跑时重新生成请求 ID。
 
    ```powershell
    .\sessionhub.exe list -agent dsh
@@ -105,7 +105,7 @@ SESSIONHUB_MAIL_CONFIG=off go run ./local-proxy/cmd/sessionhub serve -agent dsh 
    ```
 
 5. 用下表验证本机能覆盖的异常情况。记录实际使用的 `DSH_HOME`、版本、会话 ID、工作目录、运行入口和结果。发布实验记录时仅引用测试会话与脱敏诊断。
-6. 关闭持有测试会话的 DSH 进程。在放有 `sessionhub.exe` 的目录中打开 PowerShell，按[局域网访问说明](../../README.md#在可信局域网中访问)启动代理。将 `192.168.1.5` 换成这台 Windows 电脑的私有 IP。把 `C:\测试项目` 换成已存在的测试工作区。下例将它添加到侧栏，选择空闲端口并临时关闭启动邮件。该模式使用明文 HTTP，仅在可信局域网内运行。
+6. 关闭持有测试会话的 DSH 进程。在放有 `sessionhub.exe` 的目录中打开 PowerShell，按[局域网访问说明](../guides/usage.md#在可信局域网中访问)启动代理。将 `192.168.1.5` 换成这台 Windows 电脑的私有 IP。把 `C:\测试项目` 换成已存在的测试工作区。下例将它添加到侧栏，选择空闲端口并临时关闭启动邮件。该模式使用明文 HTTP，仅在可信局域网内运行。
 
    ```powershell
    $previousMail = $env:SESSIONHUB_MAIL_CONFIG

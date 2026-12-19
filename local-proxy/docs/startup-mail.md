@@ -4,8 +4,8 @@
 
 | 使用方式 | 如何开启 | 邮件里的网址 |
 | --- | --- | --- |
-| [统一后端](../../README.md#从一个网页连接多台代理) | 配好账号后，在 `sessionhub-server` 命令中加 `-startup-mail`。默认关闭。 | 终端 `SessionHub server` 后的地址。启用 TLS 时为 HTTPS。 |
-| [直连代理](../../README.md#在可信局域网中访问) | 配好账号后，`sessionhub serve` 会自动读取配置。 | 启用 `-lan` 时取 `SessionHub LAN at` 的地址，否则取 `SessionHub listening at` 的回环地址。 |
+| [统一后端](../../docs/guides/usage.md#从一个网页连接多台代理) | 配好账号后，在 `sessionhub-server` 命令中加 `-startup-mail`。默认关闭。 | 终端 `SessionHub server` 后的地址。启用 TLS 时为 HTTPS。 |
+| [直连代理](../../docs/guides/usage.md#在可信局域网中访问) | 配好账号后，`sessionhub serve` 会自动读取配置。 | 启用 `-lan` 时取 `SessionHub LAN at` 的地址，否则取 `SessionHub listening at` 的回环地址。 |
 
 **使用统一网页时，建议只让后端发信。** 给每个本机代理的启动命令单独设置 `SESSIONHUB_MAIL_CONFIG=off`。后端进程保留正常的邮件配置。无论有几个助手接入，每次后端启动只会尝试发一封邮件。持有这封邮件的人可登录并访问后端管理的所有来源，请勿转发。
 
@@ -55,7 +55,7 @@ Linux 默认路径为 `~/.config/sessionhub/startup-mail.json`。设置了 `XDG_
 
 ## 统一后端的长期网页密钥
 
-如需每次启动都收到同一把密钥，先按 [README 的多代理示例](../../README.md#从一个网页连接多台代理)准备仅本人可访问的 `$HOME/sessionhub-demo` 目录。在 Linux 任意目录执行下面的 Python 3 命令一次。命令以 `0600` 权限创建普通文件，不打印密钥。如果文件已存在，命令会报 `FileExistsError` 并保留原文件。
+如需每次启动都收到同一把密钥，先按 [README 的多代理示例](../../docs/guides/usage.md#从一个网页连接多台代理)准备仅本人可访问的 `$HOME/sessionhub-demo` 目录。在 Linux 任意目录执行下面的 Python 3 命令一次。命令以 `0600` 权限创建普通文件，不打印密钥。如果文件已存在，命令会报 `FileExistsError` 并保留原文件。
 
 ```sh
 python3 - <<'PY'

@@ -6,8 +6,8 @@
 
 | 场景 | 网页来源 | 请求去向 |
 | --- | --- | --- |
-| [单独开发](../../README.md#单独开发网页) | [Vite](../../web/vite.config.ts) 提供 React 模块和热更新 | 浏览器请求当前来源的 `/api/v1/`。Vite 保留原始 Host 和 Origin，默认转给本机 3213 端口。 |
-| [打包运行](../../README.md#在浏览器中续聊) | [网页处理器](../../web/embed.go)提供编译时嵌入的入口和 `/web/` 下的静态文件 | 直连时由[本机代理](../../local-proxy/internal/httpapi/handler.go)处理 API 请求。通过统一入口访问时，由[后端网关](../../server/internal/gateway/gateway.go)聚合列表并转发会话请求。 |
+| [单独开发](../guides/usage.md#单独开发网页) | [Vite](../../web/vite.config.ts) 提供 React 模块和热更新 | 浏览器请求当前来源的 `/api/v1/`。Vite 保留原始 Host 和 Origin，默认转给本机 3213 端口。 |
+| [打包运行](../guides/usage.md#在浏览器中续聊) | [网页处理器](../../web/embed.go)提供编译时嵌入的入口和 `/web/` 下的静态文件 | 直连时由[本机代理](../../local-proxy/internal/httpapi/handler.go)处理 API 请求。通过统一入口访问时，由[后端网关](../../server/internal/gateway/gateway.go)聚合列表并转发会话请求。 |
 
 Vite 的构建目录是 `web/static/dist/`，生成文件不进 Git。`SESSIONHUB_DEV_PORT` 只设置开发时的转发端口，不影响生产构建。没有构建产物时，Go 仍可编译，访问首页会看到构建提示。部署新版时要先构建前端，再编译 Go。对话组件按需加载，旧标签页如果找不到更新前的分块脚本，可以手动重新加载网页。
 
