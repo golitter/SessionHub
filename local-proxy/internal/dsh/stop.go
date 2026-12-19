@@ -15,24 +15,18 @@ func (a *Adapter) stopTurn(ctx, turnCtx context.Context, id, requestID, text str
 	defer cancel()
 	unlink := context.AfterFunc(turnCtx, cancel)
 	defer unlink()
-	cursor, err := a.ownedTurn(ctx, turnCtx, id, requestID, text)
+	cursor, err := a.ownedTurn(ctx, turnCtx, id, requestID, text, nil)
 	if err != nil {
 		return err
 	}
-	arg := map[string]string{"sessionId": id}
-	var state struct {
-		Cursor          int64
-		Active, Running bool
-		Queue           []json.RawMessage
-	}
-	if err := a.call(ctx, "session/state", arg, &state); err != nil {
+	if err := a.liveTurn(ctx, id, cursor, false); err != nil {
 		return err
 	}
-	if !state.Active || !state.Running || state.Cursor != cursor || state.Queue == nil || len(state.Queue) != 0 || turnCtx.Err() != nil {
+	if turnCtx.Err() != nil {
 		return session.ErrBusy
 	}
 	var reply struct{ Accepted bool }
-	if err := a.call(ctx, "session/cancel", arg, &reply); err != nil {
+	if err := a.call(ctx, "session/cancel", map[string]string{"sessionId": id}, &reply); err != nil {
 		return err
 	}
 	if !reply.Accepted {
@@ -41,9 +35,28 @@ func (a *Adapter) stopTurn(ctx, turnCtx context.Context, id, requestID, text str
 	return nil
 }
 
+func (a *Adapter) liveTurn(ctx context.Context, id string, cursor int64, approval bool) error {
+	var state struct {
+		Cursor          int64
+		Active, Running bool
+		Queue           []json.RawMessage
+		PendingInput    []string
+	}
+	if err := a.call(ctx, "session/state", map[string]string{"sessionId": id}, &state); err != nil {
+		return err
+	}
+	if !state.Active || !state.Running || state.Cursor != cursor || state.Queue == nil || len(state.Queue) != 0 {
+		return session.ErrBusy
+	}
+	if approval && (len(state.PendingInput) != 1 || state.PendingInput[0] != "approval") {
+		return session.ErrBusy
+	}
+	return nil
+}
+
 // History views can skip an empty turn or hide an intervening user prompt.
 // Walk the contiguous tail of the log instead, stopping at the first boundary.
-func (a *Adapter) ownedTurn(ctx, turnCtx context.Context, id, requestID, text string) (int64, error) {
+func (a *Adapter) ownedTurn(ctx, turnCtx context.Context, id, requestID, text string, observe func(record)) (int64, error) {
 	request := map[string]any{"address": map[string]string{"kind": "session", "sessionId": id}, "maxMessages": 50}
 	var cursor, seq int64
 	matched := false
@@ -68,6 +81,9 @@ func (a *Adapter) ownedTurn(ctx, turnCtx context.Context, id, requestID, text st
 				return 0, session.ErrBusy
 			}
 			seq--
+			if observe != nil && !matched {
+				observe(page.Records[i])
+			}
 			switch e.Type {
 			case "turn/start":
 				if !matched {

@@ -30,7 +30,10 @@ type projections struct {
 	Values  struct {
 		WorkingDirectory string `json:"workingDirectory"`
 		Title            string `json:"title"`
-		ModelSelection   struct {
+		Permissions      struct {
+			CurrentValue string `json:"currentValue"`
+		} `json:"permissions"`
+		ModelSelection struct {
 			LastUsed struct {
 				Provider        string `json:"provider"`
 				Model           string `json:"model"`

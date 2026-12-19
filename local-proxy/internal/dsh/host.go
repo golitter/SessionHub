@@ -20,10 +20,11 @@ import (
 )
 
 type Adapter struct {
-	client  *http.Client
-	baseURL string
-	stop    func()
-	exited  <-chan error
+	client   *http.Client
+	baseURL  string
+	lifetime context.Context
+	stop     func()
+	exited   <-chan error
 	// Each successful session/list publishes an immutable child-to-parent map.
 	parents atomic.Pointer[subagentParents]
 }
@@ -93,6 +94,7 @@ func Start(ctx context.Context, executable string) (*Adapter, error) {
 		var adapter *Adapter
 		adapter, err = connect(startup, link)
 		if err == nil {
+			adapter.lifetime = lifetime
 			adapter.stop = stop
 			adapter.exited = done
 			return adapter, nil

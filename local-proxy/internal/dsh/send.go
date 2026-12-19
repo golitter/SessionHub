@@ -105,6 +105,13 @@ func (a *Adapter) runTurn(ctx context.Context, id, cwd, text, requestID string, 
 	}
 	accepted := session.Event{Type: "turn.accepted", SessionID: id, Cwd: cwd, RequestID: requestID}
 	if result.ID == "" {
+		// Cancellation of the HTTP stream does not cancel native execution.
+		// A later approval would otherwise wait for a browser that is gone.
+		defer func() {
+			if ctx.Err() != nil && a.lifetime != nil {
+				go a.declineDetached(id, requestID, text, session.Images(ctx))
+			}
+		}()
 		turnCtx, end := context.WithCancel(ctx)
 		defer end()
 		accepted.Stop = func(stopCtx context.Context) error {
@@ -119,7 +126,7 @@ func (a *Adapter) runTurn(ctx context.Context, id, cwd, text, requestID string, 
 	}
 	if !replay {
 		var err error
-		result, err = a.waitForTurn(ctx, id, requestID, text)
+		result, err = a.waitForTurn(ctx, id, requestID, text, result.ID == "")
 		if err != nil {
 			return err
 		}
@@ -233,12 +240,19 @@ func (a *Adapter) workingDirectory(ctx context.Context, id string) (string, erro
 			}
 			item.Projections = current
 		}
+		// Existing sessions pin their own preset. An unrestricted or auto
+		// preset can bypass the approval channel completely. Do not switch
+		// presets on the user's behalf, even for a single submission.
+		preset := item.Projections.Values.Permissions.CurrentValue
+		if preset != "read-only" && preset != "workspace-write" && (preset != "" || session.ApprovalsEnabled(ctx)) {
+			return "", fmt.Errorf("%w: 无法确认 DSH 会话启用了逐次审批，请在 DSH 中选择 workspace-write 或 read-only", session.ErrInvalid)
+		}
 		return item.directory(), nil
 	}
 	return "", session.ErrNotFound
 }
 
-func (a *Adapter) waitForTurn(ctx context.Context, id, requestID, text string) (turn, error) {
+func (a *Adapter) waitForTurn(ctx context.Context, id, requestID, text string, submitted bool) (turn, error) {
 	for {
 		var result struct {
 			Reason string `json:"reason"`
@@ -262,6 +276,13 @@ func (a *Adapter) waitForTurn(ctx context.Context, id, requestID, text string) (
 			}
 			return turn{}, errors.New("DSH is idle but the requested turn has not finished")
 		case "input-required":
+			// A replay does not own the original submission's approvals.
+			if submitted && t.ID != "" && len(result.State.Pending) == 1 && result.State.Pending[0] == "approval" {
+				if err := a.resolveApproval(ctx, id, requestID, text); err != nil {
+					return turn{}, fmt.Errorf("DSH approval: %w", err)
+				}
+				continue
+			}
 			return turn{}, fmt.Errorf("DSH input-required: %s", strings.Join(result.State.Pending, ", "))
 		case "timeout":
 			continue

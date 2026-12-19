@@ -29,9 +29,14 @@ func (a *Adapter) call(ctx context.Context, method string, arg, target any) erro
 	if method == "session/list" {
 		key = "_request"
 	}
+	args := any(map[string]any{key: arg})
+	// The gateway's event RPC takes the correlation and outcome directly.
+	if method == "$events/result" {
+		args = arg
+	}
 	payload, err := json.Marshal(map[string]any{
 		"type": "client-request", "rpcId": id, "method": method,
-		"payload": map[string]any{"args": map[string]any{key: arg}},
+		"payload": map[string]any{"args": args},
 	})
 	if err != nil {
 		return err
@@ -89,6 +94,9 @@ func (a *Adapter) call(ctx context.Context, method string, arg, target any) erro
 			kind = errors.New("DSH request failed")
 		}
 		return fmt.Errorf("%w (%s): %s", kind, failure.Code, failure.Message)
+	}
+	if target == nil {
+		return nil
 	}
 	if err := json.Unmarshal(reply.Result.Value, target); err != nil {
 		return fmt.Errorf("decode DSH %s: %w", method, err)
