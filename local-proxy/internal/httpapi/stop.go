@@ -82,8 +82,15 @@ func (a *api) stop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.done = make(chan struct{})
+	// Revoke immediately, but let native cancellation withdraw the prompt.
+	// An early denial can advance the DSH cursor before session/cancel.
+	pending := a.approvals[id]
+	delete(a.approvals, id)
 	a.mu.Unlock()
 	err := a.invokeStop(r.Context(), g)
+	if pending != nil {
+		pending.answer <- "decline"
+	}
 	if errors.Is(err, session.ErrBusy) {
 		writeError(w, 409, "无法确认当前任务属于本次发送，未请求停止。")
 		return

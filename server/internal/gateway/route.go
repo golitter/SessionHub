@@ -69,7 +69,8 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 		}
 
 		ctx := r.Context()
-		receipt := action == "queue" || action == "stop"
+		decision := action == "stop" || action == "approval"
+		receipt := action == "queue" || decision
 		if action == "images" || action == "history" || action == "files" || receipt {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
@@ -118,7 +119,7 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 			}
 			var response object
 			if resp.StatusCode != expected || !readJSON(resp.Body, 64<<20, &response) || response.text("sessionId") != native ||
-				(action == "stop" && string(response["accepted"]) != "true") {
+				(decision && string(response["accepted"]) != "true") {
 				interrupted(w)
 				return
 			}

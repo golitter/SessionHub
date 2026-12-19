@@ -48,6 +48,7 @@ func NewWithMailLogin(token string, records directory, hub transport, login *loc
 	api.HandleFunc("POST /api/v1/projects/{id}/sessions", g.route("projects", "sessions"))
 	api.HandleFunc("POST /api/v1/sessions/{id}/messages", g.route("sessions", "messages"))
 	api.HandleFunc("POST /api/v1/sessions/{id}/queue", g.route("sessions", "queue"))
+	api.HandleFunc("POST /api/v1/sessions/{id}/approval", g.route("sessions", "approval"))
 	api.HandleFunc("POST /api/v1/sessions/{id}/stop", g.route("sessions", "stop"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/connect/{proxy}/{agent}", func(w http.ResponseWriter, r *http.Request) {

@@ -138,6 +138,8 @@ type HistoryPage struct {
 }
 
 type Event struct {
+	Approval      *Approval `json:"approval,omitempty"`
+	ApprovalToken string    `json:"approvalToken,omitempty"`
 	// Stop is bound to the native turn on this operation's own connection.
 	// Only the originating HTTP stream gets a short-lived, opaque token.
 	Stop            func(context.Context) error `json:"-"`

@@ -75,7 +75,7 @@ func Allowed(method, path string) bool {
 		if parts[2] == "files" {
 			return method == "GET" && ValidFileQuery(u.RawQuery)
 		}
-		return method == "GET" && parts[2] == "history" || method == "POST" && (parts[2] == "messages" || parts[2] == "queue" || parts[2] == "stop")
+		return method == "GET" && parts[2] == "history" || method == "POST" && (parts[2] == "messages" || parts[2] == "queue" || parts[2] == "stop" || parts[2] == "approval")
 	}
 	return false
 }

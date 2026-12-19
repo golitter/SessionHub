@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -78,8 +79,9 @@ func (a *api) listProjects(w http.ResponseWriter, _ *http.Request) {
 			available = append(available, p)
 		}
 	}
-	result := map[string][]Project{"projects": available}
+	result := map[string]any{"projects": available}
 	if a.workspaces != nil {
+		result["approvals"] = true
 		result["assistants"] = []Project{a.workspaces.assistant}
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -140,8 +142,8 @@ func (a *api) start(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var id string
-	err := a.streamTurn(w, r, "", func(emit func(session.Event) error) error {
-		return adapter.StartSession(session.WithImages(r.Context(), input.images), project.Cwd, input.text, func(event session.Event) error {
+	err := a.streamTurn(w, r, "", input.approvals, func(ctx context.Context, emit func(session.Event) error) error {
+		return adapter.StartSession(session.WithImages(ctx, input.images), project.Cwd, input.text, func(event session.Event) error {
 			if id == "" {
 				if event.Type != "session.created" || strings.TrimSpace(event.SessionID) == "" || event.Cwd != project.Cwd || !project.unchanged() {
 					return errors.New("the agent did not confirm the requested project")
