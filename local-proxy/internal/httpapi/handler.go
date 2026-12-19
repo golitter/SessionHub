@@ -109,13 +109,15 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the session ID is required")
 		return
 	}
-	view := r.URL.Query().Get("view")
-	if view != "" && view != "messages" {
+	query := r.URL.Query()
+	view := query.Get("view")
+	images := query.Get("images") == "only"
+	if view != "" && (view != "messages" || images) {
 		writeError(w, http.StatusBadRequest, "unsupported history view")
 		return
 	}
 	page.OmitImages = view == "messages"
-	page.IncludeModel = view == "" && page.Cursor == ""
+	page.IncludeModel = !images && page.Cursor == "" && (view == "" || query.Get("model") == "1")
 	result, err := a.adapter.ReadSessionHistory(r.Context(), sessionID, page)
 	if errors.Is(err, session.ErrSubagentUnavailable) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{
@@ -123,8 +125,8 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err == nil && view == "messages" {
-		result, err = messageView(result)
+	if err == nil && (view == "messages" || images) {
+		result, err = messageView(result, images)
 	}
 	writeResult(w, result, err)
 }

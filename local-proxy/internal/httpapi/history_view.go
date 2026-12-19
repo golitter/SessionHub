@@ -23,7 +23,8 @@ type messageTurn struct {
 
 type messageText struct {
 	Type string `json:"type"`
-	Text string `json:"text"`
+	Text string `json:"text,omitempty"`
+	URL  string `json:"url,omitempty"`
 }
 
 type visibleMessage struct {
@@ -34,7 +35,7 @@ type visibleMessage struct {
 	RequestID string        `json:"requestId,omitempty"`
 }
 
-func messageView(page session.HistoryPage) (session.HistoryPage, error) {
+func messageView(page session.HistoryPage, images bool) (session.HistoryPage, error) {
 	rawTurns := page.Turns
 	page.Turns = make([]json.RawMessage, len(rawTurns))
 	for i, raw := range rawTurns {
@@ -52,14 +53,24 @@ func messageView(page session.HistoryPage) (session.HistoryPage, error) {
 			if err := json.Unmarshal(data, &kind); err != nil {
 				return page, err
 			}
-			if kind.Type != "userMessage" && kind.Type != "agentMessage" {
+			if kind.Type != "userMessage" && (images || kind.Type != "agentMessage") {
 				continue
 			}
 			var item visibleMessage
 			if err := json.Unmarshal(data, &item); err != nil {
 				return page, err
 			}
-			item.Content = slices.DeleteFunc(item.Content, func(c messageText) bool { return c.Type != "text" && c.Type != "image" })
+			item.Content = slices.DeleteFunc(item.Content, func(c messageText) bool { return c.Type != "image" && (images || c.Type != "text") })
+			if images {
+				item.Text = ""
+			}
+			for j := range item.Content {
+				if !images {
+					item.Content[j].URL = ""
+				} else {
+					item.Content[j].Text = ""
+				}
+			}
 			encoded, err := json.Marshal(item)
 			if err != nil {
 				return page, err

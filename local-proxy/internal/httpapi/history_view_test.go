@@ -16,8 +16,10 @@ func TestHistoryMessageViewPreservesReceiptsWithoutToolOutput(t *testing.T) {
 		"items":[{"type":"commandExecution","aggregatedOutput":"very large output"},
 			{"type":"userMessage","requestId":"d1","clientId":"c1","content":[{"type":"text","text":"hi"},{"type":"image","url":"large image"}]},
 			{"type":"agentMessage","text":"hello","other":"extra field"}]}`)
+	var options session.PageOptions
 	handler := NewHandler(stubSessions{
 		history: func(id string, page session.PageOptions) (session.HistoryPage, error) {
+			options = page
 			return session.HistoryPage{SessionID: id, Turns: []json.RawMessage{turn}, NextCursor: &cursor}, nil
 		},
 	}, "test-token")
@@ -37,6 +39,15 @@ func TestHistoryMessageViewPreservesReceiptsWithoutToolOutput(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %s from %s", want, body)
 		}
+	}
+	if options.IncludeModel || !options.OmitImages {
+		t.Fatal("poll must be lightweight")
+	}
+	if r := get("?view=messages&model=1"); r.Code != 200 || !options.IncludeModel || !options.OmitImages {
+		t.Error("initial compact history should preserve model lookup")
+	}
+	if r := get("?images=only"); r.Code != 200 || options.OmitImages || options.IncludeModel || !strings.Contains(r.Body.String(), "large image") || strings.Contains(r.Body.String(), "very large output") || strings.Contains(r.Body.String(), "hello") {
+		t.Error("image page should exclude tools, replies and model lookup")
 	}
 	if full := get(""); !strings.Contains(full.Body.String(), "very large output") {
 		t.Fatal("default history must still include native turn details")
