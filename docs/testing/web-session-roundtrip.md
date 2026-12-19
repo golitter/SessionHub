@@ -58,6 +58,7 @@ go build -o "$work/sessionhub" ./local-proxy/cmd/sessionhub
 pnpm --dir web test:e2e "$work/sessionhub"
 pnpm --dir web test:dev "$work/sessionhub"
 node web/tests/long-chat.cjs
+node web/tests/cached-switch.cjs
 ```
 
 - `build` 先进行 TypeScript 检查，再把静态文件写入 `web/static/dist/`。每次修改前端后都要重新构建并编译 Go 程序，才能通过可执行文件验收新版。
@@ -74,6 +75,10 @@ node --test-name-pattern='DSH|Codex|queue|delivery|examples|incomplete native|dr
 ### 长会话、图片和停止生成
 
 [长会话脚本](../../web/tests/long-chat.cjs)在 Vite 下模拟历史分页和流式回复。预期移动端加载 500 轮历史时，页面同时挂载的消息节点少于 60 个。聚焦消息区后按 Home 可以回到开头。在 1000 轮会话中途切换到别处再返回，应恢复到离开时的轮次。向上翻页、图片延迟加载和后台新消息都不应把读者拉到底部。
+
+[缓存切换脚本](../../web/tests/cached-switch.cjs)模拟在 A 和 B 之间切换。回到 A 时刻意延迟刷新，预期立即显示 A 的历史，保留输入并阻止发送。刷新成功后显示新消息，刷新失败时保留上次成功读取的内容。
+
+图片专项用例会延迟同页多张图片的响应，预期先显示正文和占位，同页只发出一次图片请求。收到同一轮中其他请求的图片时，预期不展示，点“重新加载图片”后可恢复。上传测试分别延迟分块回执和消息回执，核对上传进度与正在提交两种状态。
 
 内嵌版浏览器测试包含[图片发送](../../web/tests/image-chat.cjs)和[停止生成](../../web/tests/stop-chat.cjs)。要同时验证原生协议，在已安装 Codex、DSH 的 Linux 环境从仓库根目录运行以下命令。若程序不在 PATH 中，将对应的命令替换为可执行文件的绝对路径。
 
