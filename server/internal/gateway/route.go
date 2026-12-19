@@ -25,6 +25,10 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 			return
 		}
 		path := "/api/v1/" + kind + "/" + url.PathEscape(native) + "/" + action
+		if action == "files" && (r.Method != http.MethodGet || !bridge.ValidFileQuery(r.URL.RawQuery)) {
+			fail(w, 400, "invalid_file", "expected a single file ID")
+			return
+		}
 		var body []byte
 		if r.Method == "POST" {
 			if r.URL.RawQuery != "" {
@@ -66,7 +70,7 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 
 		ctx := r.Context()
 		receipt := action == "queue" || action == "stop"
-		if action == "images" || action == "history" || receipt {
+		if action == "images" || action == "history" || action == "files" || receipt {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
@@ -101,6 +105,10 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 				return
 			}
 			writeJSON(w, resp.StatusCode, failure)
+			return
+		}
+		if action == "files" {
+			forwardOutput(w, resp, native, r.PathValue("id"), r.URL.Query().Get("id"))
 			return
 		}
 		if action == "history" || receipt {

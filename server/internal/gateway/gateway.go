@@ -43,6 +43,7 @@ func NewWithMailLogin(token string, records directory, hub transport, login *loc
 	api.HandleFunc("POST /api/v1/sessions/{id}/images", g.route("sessions", "images"))
 	api.HandleFunc("GET /api/v1/projects", g.projects)
 	api.HandleFunc("GET /api/v1/sessions", g.sessions)
+	api.HandleFunc("GET /api/v1/sessions/{id}/files", g.route("sessions", "files"))
 	api.HandleFunc("GET /api/v1/sessions/{id}/history", g.route("sessions", "history"))
 	api.HandleFunc("POST /api/v1/projects/{id}/sessions", g.route("projects", "sessions"))
 	api.HandleFunc("POST /api/v1/sessions/{id}/messages", g.route("sessions", "messages"))
