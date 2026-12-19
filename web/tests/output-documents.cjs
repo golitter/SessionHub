@@ -65,7 +65,9 @@ async function open(t, { width = 1260, agent = "codex", onFile, stream = false }
     assert.deepEqual(violations, []);
   });
   let sent = false;
-  const metadata = files.map(({ data, ...info }) => info);
+  const dshLink = "/home/demo/.sessionhub/dsh/fixture/test.js";
+  const metadata = files.map(({ data, ...info }) => ({ ...info, targets: [info.name] }));
+  if (agent === "dsh") metadata[1].targets = [dshLink];
   await page.route("**/api/v1/**", async route => {
     const { pathname, searchParams } = new URL(route.request().url());
     if (pathname.endsWith("/browser-session")) return route.fulfill({ json: { connected: true } });
@@ -76,16 +78,16 @@ async function open(t, { width = 1260, agent = "codex", onFile, stream = false }
     const id = pathname.match(/sessions\/(A|B)\//)?.[1];
     if (pathname.endsWith("/history")) {
       const turns = [{ id: "old", status: "completed", files: stream ? [] : metadata,
-        items: [{ type: "agentMessage", text: "输出 " + id }] }];
+        items: [{ type: "agentMessage", text: "输出 " + id + (agent === "dsh" ? "\n\n[查看代码](" + dshLink + ")" : "") }] }];
       if (sent) turns.unshift({ id: "new", status: "completed", files: metadata.slice(0,1),
-        items: [{ type: "agentMessage", text: "报告已写入" }] });
+        items: [{ type: "agentMessage", text: "报告已写入\n\n[查看报告](./报告.md)" }] });
       return route.fulfill({ json: { sessionId: id, turns } });
     }
     if (pathname.endsWith("/messages")) {
       sent = true;
       const events = [
         { type: "turn.accepted", sessionId: id, turnId: "new" },
-        { method: "item/completed", params: { threadId: id, item: { type: "agentMessage", text: "报告已写入" } } },
+        { method: "item/completed", params: { threadId: id, item: { type: "agentMessage", text: "报告已写入\n\n[查看报告](./报告.md)" } } },
         { method: "turn/completed", params: { threadId: id, turn: { id: "new", status: "completed" } } },
       ];
       return route.fulfill({ contentType: "application/x-ndjson", body: events.map(item => JSON.stringify(item)).join("\n") });
@@ -133,7 +135,8 @@ test("metadata is lazy, Markdown stays inert and both downloads retain the exact
 
 test("a phone shows full screen highlighted code with line numbers, copy, and inert text for DSH", async t => {
   const page = await open(t, { agent: "dsh", width: 375 });
-  await button(page, "预览 test.js").click();
+  await button(page, "预览 test.js").waitFor();
+  await button(page, "查看代码").click();
   const view = drawer(page);
   await view.locator(".hljs-keyword").waitFor();
   assert.equal((await view.boundingBox()).width, 375);
@@ -189,8 +192,12 @@ test("a streamed reply receives its file cards from the subsequent compact histo
   assert.equal(await page.locator(".output-file").count(), 0);
   await page.locator("#message").fill("生成");
   await button(page, "发送消息").click();
-  await page.getByText("报告已写入", { exact: true }).waitFor();
+  await page.getByText(/报告已写入/).first().waitFor();
   await button(page, "预览 报告.md").waitFor({ timeout: 3500 });
+  const link = button(page, "查看报告");
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await drawer(page).getByRole("heading", { name: "交付报告" }).waitFor();
   assert.equal(await page.getByText("报告已写入", { exact: true }).count(), 1);
 });
 

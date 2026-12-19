@@ -43,7 +43,7 @@ def blocks(text):
 
 def reply(text):
     if text == "generate report":
-        return "Created [report](report.md), `summary.py` and [PDF](report.pdf)."
+        return "Created [report](./report.md), `summary.py` and [PDF](report.pdf)."
     return f"{worker} replied to {text}"
 
 

@@ -325,7 +325,7 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
         await input.fill("generate report");
         await button("发送消息").click();
         await button("预览 report.md").waitFor();
-        await button("预览 report.md").click();
+        await button("report").click();
         const drawer = page.locator(".output-drawer");
         const control = (name) => drawer.getByRole("button", { name, exact: true });
         await drawer.getByRole("heading", { name: report.slice(2), exact: true }).waitFor();
@@ -355,6 +355,7 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
         assert.deepEqual(files.map((f) => f.name).sort(), ["report.md", "report.pdf", "summary.py"]);
         const card = files.find((f) => f.name === "report.md");
         assert.equal(card.kind, "markdown");
+        assert.deepEqual(card.targets, ["report.md"]);
         const response = await request(route + "/files?id=" + card.id);
         assert.equal(response.headers.get("cache-control"), "no-store");
         const output = await response.json();
