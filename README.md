@@ -165,6 +165,40 @@ SESSIONHUB_PROXY_TOKEN="$SESSIONHUB_PROXY_TOKEN" SESSIONHUB_MAIL_CONFIG=off \
 
 跨机器部署时，每台机器使用稳定且不同的 `proxyId`。在后端指定 `-listen 主机名:3220 -tls-cert 证书链文件 -tls-key 私钥文件`，代理使用 `-server wss://主机名:3220`，浏览器使用对应的 HTTPS 地址。主机名应解析到后端的监听地址，客户端需信任与该名称匹配的证书。也可使用证书覆盖的 IP。只向各代理提供自己的连接令牌，无需开放它的直连端口。参数、数据保存范围及故障处理见[统一后端接口](docs/reference/session-api.md#统一后端)。
 
+### 维护 Linux 上的 3220 双代理服务
+
+以下命令适用于已迁移到用户级 systemd 的 HTTPS 实例。在仓库根目录运行，先按[网页构建说明](#在浏览器中续聊)安装依赖。部署时会构建 React 网页和两个 Go 程序。**切换或重启前请保存未发送的内容**，网页需要重新登录。
+
+```sh
+./scripts/status.sh      # 检查自启、证书、网页和两个代理
+./scripts/deploy.sh      # 构建并切换，健康检查失败时尝试恢复旧版
+./scripts/restart.sh     # 直接重启当前版本
+./scripts/rollback.sh    # 与上一个版本互换，不回退数据库
+journalctl --user -u sessionhub-3220.service -n 20
+```
+
+用户服务由 `sessionhub-3220.service` 带起 Codex 和 DSH，进程退出后等待 5 秒重试。无人登录时自启需要 `Linger=yes`。使用 Codex 还需要桌面端提供共享套接字。状态检查逐个确认三个服务正在运行，并验证网页入口脚本、代理连接和项目接口，不发送对话消息。
+
+版本在 `~/.local/share/sessionhub/3220/releases/`，同级的 `current` 和 `previous` 指向当前和上一版本。数据库、代理凭据及 `settings.json` 由各版本共用。切换前会检查凭据、项目路径、可执行文件及证书，检查失败时保留正在运行的服务。部署、手动重启、回滚会尝试按 `~/.config/sessionhub/startup-mail.json` 发送地址和 `~/.config/sessionhub/3220-mail.key` 中的长期网页登录密钥。自动重启在 5 分钟内抑制重复发信。请单独检查日志中的邮件回执，服务可用不代表邮件已送达。
+
+状态检查在证书剩余不足 14 天时提示。运行 `./scripts/deploy.sh --renew-cert` 可复用 TLS 私钥为原 IP 签发一年期自签名证书并部署。客户端需重新核对并信任新证书。回滚也会切回上一版证书。
+
+<details>
+<summary>仅首次从旧版 3220 临时服务迁移</summary>
+
+需要 Python 3.10+、OpenSSL、用户级 systemd 和运行中的 `sessionhub-unified-3220.service`，其两个代理须随该服务停止。只导入本人管理的私有目录，其中应包含 `sessionhub`、`sessionhub-server`、`sessionhub.db`、`SessionHub-token.txt`、`codex.key`、`dsh.key`、`SessionHub-preview.crt`、`server.key`、`trusted.pem` 和 `proxies.json`。两个代理共用同一 proxyId，令牌变量分别为 `PREVIEW_CODEX_KEY` 和 `PREVIEW_DSH_KEY`。先核对上述邮件配置、收件人及长期密钥，将示例路径和 IP 换成实际值。脚本将当前仓库作为项目，记录 Node 和 DSH 路径，拒绝覆盖已有持久目录。
+
+```sh
+python3 -B scripts/sessionhub.py import-preview /path/to/private-preview 192.168.1.5 /path/to/dsh
+python3 -B scripts/sessionhub.py install
+./scripts/deploy.sh --replace-preview
+./scripts/status.sh
+```
+
+每步成功后再继续。可用 `python3 -B scripts/test_sessionhub.py` 在临时目录运行部署回归测试，无需重启真实服务。导入时复制 SQLite 快照，切换前请勿变更代理注册配置。安装步骤启用新服务，最后的部署命令在构建成功后停止旧服务并启动新版。
+
+</details>
+
 ## 在可信局域网中访问
 
 **HTTP 会明文传输登录凭据和会话内容。** 只在可信的局域网中开启此模式。持有令牌的设备可以读取会话并发送消息。
