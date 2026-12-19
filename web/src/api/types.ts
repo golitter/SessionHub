@@ -82,6 +82,7 @@ export interface ImagePage {
 }
 
 export interface OutputFile {
+  targets?: string[]
   id: string
   name: string
   size: number

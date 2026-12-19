@@ -22,9 +22,42 @@ export function outputMetadata(value: unknown) {
       files.some((file) => file.id === id)
     )
       continue
-    files.push({ id, name, kind, size })
+    const targets = Array.isArray(item.targets)
+      ? item.targets
+          .slice(0, 32)
+          .filter(
+            (path: unknown): path is string =>
+              typeof path === "string" &&
+              path.length <= 2048 &&
+              validTarget(path) &&
+              (path === name || path.endsWith("/" + name)),
+          )
+      : []
+    files.push({ id, name, kind, size, ...(targets.length && { targets }) })
   }
   if (files.length) return files
+}
+
+function validTarget(path: string) {
+  return (
+    !!path &&
+    !path.startsWith("//") &&
+    !/[\\:?#%\p{Cc}\p{Cf}]/u.test(path) &&
+    !path.split("/").some((part) => part === "." || part === "..")
+  )
+}
+
+// Never resolve a URL against the page, or send a Markdown path to the server.
+export function linkedOutput(files: OutputFile[], href: string) {
+  let path: string
+  try {
+    path = decodeURIComponent(href.split("#", 1)[0]).replace(/^\.\//, "")
+  } catch {
+    return
+  }
+  if (!validTarget(path)) return
+  const matches = files.filter((file) => file.targets?.includes(path))
+  if (matches.length === 1) return matches[0]
 }
 
 export function sameFile(a: OutputFile, b: OutputFile) {

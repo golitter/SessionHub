@@ -8,10 +8,9 @@ import { AgentLogo } from "@/components/AgentLogo"
 import { agentName } from "@/features/sessions/catalog"
 import { missingOutcome } from "./timeline"
 import { CopyButton } from "./CopyButton"
-import { Markdown } from "./Markdown"
 import { ImageStrip } from "./ImageAttachments"
 import { MAX_IMAGE_BYTES } from "./images"
-import { OutputCards } from "./OutputDocuments"
+import { OutputCards, ReplyMarkdown } from "./OutputDocuments"
 
 function canPreview(url: string | undefined): url is string {
   // History may contain references to files or remote images. Never load those URLs.
@@ -114,12 +113,14 @@ export const Question = memo(function Question({
 export function Answer({
   session,
   text,
+  files,
   streaming = false,
   progress,
   time,
 }: {
   session: Session
   text: string
+  files?: Turn["files"]
   streaming?: boolean
   progress?: string
   time?: string
@@ -141,7 +142,7 @@ export function Answer({
           </div>
         ) : (
           <>
-            <Markdown text={text} />
+            <ReplyMarkdown text={text} files={files} />
             <CopyButton text={text} />
           </>
         )}
@@ -202,6 +203,7 @@ export const HistoryTurn = memo(function HistoryTurn({
             key={index}
             session={session}
             text={item.text}
+            files={turn.files}
             progress={
               justSent && turn.status === "completed" && item === turn.items?.at(-1)
                 ? "已完成"

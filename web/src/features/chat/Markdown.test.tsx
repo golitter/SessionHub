@@ -85,3 +85,54 @@ it("excludes quote and list prefixes from fenced code, preserving code indentati
   ])
   expect(container.querySelector("math")).toBeNull()
 })
+
+it("opens only the exact verified file for this turn and restores nested link labels", () => {
+  const files = ["a/报告 1.md", "b/报告 1.md"].map((path, i) => ({
+    id: String(i).repeat(64),
+    name: "报告 1.md",
+    targets: [path],
+    size: 4,
+    kind: "markdown" as const,
+  }))
+  const opened: string[] = []
+  const text = "[查看 **报告**](./b/报告%201.md#part) [另一份](<a/报告 1.md>)"
+  const { container, rerender } = render(
+    <Markdown text={text} files={files} onPreview={(file) => opened.push(file.id)} />,
+  )
+  const buttons = container.querySelectorAll("button")
+  expect(buttons).toHaveLength(2)
+  expect(buttons[0].textContent).toBe("查看 报告")
+  buttons[0].click()
+  buttons[1].click()
+  expect(opened).toEqual([files[1].id, files[0].id])
+  rerender(<Markdown text={text} />)
+  expect(container.querySelector("button,a")).toBeNull()
+  expect(container.textContent).toBe(text)
+})
+
+it("does not link by filename, external URL, traversal, malformed encoding or ambiguous target", () => {
+  const file = {
+    id: "0".repeat(64),
+    name: "report.md",
+    size: 4,
+    kind: "markdown" as const,
+    targets: ["a/report.md"],
+  }
+  const text = [
+    "[external](https://example.invalid/a/report.md)",
+    "[other](b/report.md)",
+    "[missing](report.md)",
+    "[escape](../a/report.md)",
+    "[invalid](%ZZ/report.md)",
+    "[query](a/report.md?x)",
+    "![image](a/report.md)",
+    "[ambiguous](a/report.md)",
+  ].join(" ")
+  const { container, rerender } = render(
+    <Markdown text={text.split(" [ambiguous]")[0]} files={[file]} onPreview={() => {}} />,
+  )
+  expect(container.querySelector("button,a,img")).toBeNull()
+  rerender(<Markdown text={text} files={[file, { ...file, id: "1".repeat(64) }]} onPreview={() => {}} />)
+  expect(container.querySelector("button,a,img")).toBeNull()
+  expect(container.textContent).toBe(text)
+})

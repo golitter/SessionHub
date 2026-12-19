@@ -79,6 +79,11 @@ interface Actions {
 }
 const ActionsContext = createContext<Actions | null>(null)
 
+export function ReplyMarkdown({ text, files }: { text: string; files?: OutputFile[] }) {
+  const actions = useContext(ActionsContext)
+  return <Markdown text={text} files={files} onPreview={actions?.open} />
+}
+
 export function OutputCards({ files }: { files: OutputFile[] }) {
   const { open, download } = useContext(ActionsContext)!
   return (

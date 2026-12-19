@@ -100,3 +100,16 @@ it("fetches from the selected session and rejects mismatched or malformed file d
     request.mockRestore()
   }
 })
+
+it("drops unverifiable aliases and updates links even if the file ID stays the same", async () => {
+  const valid = "docs/记录.md"
+  const targets = [valid, "../记录.md", "https://host/记录.md", "//host/记录.md", "/x/其他.md"]
+  expect(outputMetadata([{ ...file, targets: [null] }])).toEqual([file])
+  const next = { ...page, turns: [{ ...page.turns[0], files: [{ ...file, targets }] }] }
+  const update = await mergeRecent(session, historyPage(page), next, vi.fn())
+  expect(update.changed).toBe(true)
+  expect(update.timeline.turns[0].files).toEqual([{ ...file, targets: [valid] }])
+  const removed = await mergeRecent(session, update.timeline, page, vi.fn())
+  expect(removed.changed).toBe(true)
+  expect(removed.timeline.turns[0].files).toEqual([file])
+})

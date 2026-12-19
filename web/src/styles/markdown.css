@@ -102,3 +102,17 @@
   width: max-content;
   min-width: 100%;
 }
+
+.markdown .md-file-link {
+  display: inline;
+  max-width: 100%;
+  color: var(--accent);
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.markdown .md-file-link:hover {
+  text-decoration-thickness: 2px;
+}

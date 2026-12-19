@@ -1,4 +1,6 @@
 import { memo, type ReactNode } from "react"
+import type { OutputFile } from "@/api/types"
+import { linkedOutput } from "@/api/outputFiles"
 import { CodeXml } from "lucide-react"
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -50,7 +52,15 @@ const blockParents = new Set(["root", "blockquote", "listItem", "footnoteDefinit
 
 // Render completed responses only. Keep arbitrary HTML and links literal,
 // including the destination. The copy button always uses the unmodified input.
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({
+  text,
+  files,
+  onPreview,
+}: {
+  text: string
+  files?: OutputFile[]
+  onPreview?: (file: OutputFile) => void
+}) {
   if (
     text.length > 96 * 1024 ||
     text.includes("\uE000") ||
@@ -74,7 +84,20 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
     return restore(source.slice(pos.start.offset, pos.end.offset))
   }
   const components: Components = {
-    a: original,
+    a: ({ href, children, node }) => {
+      const file = href && files && linkedOutput(files, href)
+      if (!file || !onPreview) return original({ node })
+      return (
+        <button
+          type="button"
+          className="md-file-link"
+          title={"预览 " + file.name}
+          onClick={() => onPreview(file)}
+        >
+          {children || file.name}
+        </button>
+      )
+    },
     img: original,
     table: ({ children }) => (
       <div className="md-table" tabIndex={0} role="region" aria-label="表格，可横向滚动">

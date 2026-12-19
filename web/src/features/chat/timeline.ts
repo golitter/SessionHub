@@ -142,7 +142,14 @@ function sameTurn(a: Turn, b: Turn) {
     a.errorCode !== b.errorCode ||
     a.error?.message !== b.error?.message ||
     a.files?.length !== b.files?.length ||
-    a.files?.some((file, i) => !sameFile(file, b.files![i])) ||
+    a.files?.some((file, i) => {
+      const other = b.files![i]
+      return (
+        !sameFile(file, other) ||
+        file.targets?.length !== other.targets?.length ||
+        file.targets?.some((target, index) => target !== other.targets?.[index])
+      )
+    }) ||
     a.items?.length !== b.items?.length
   )
     return false
