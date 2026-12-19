@@ -1,6 +1,6 @@
 // Linux: node web/tests/multi-proxy.cjs SERVER_BIN PROXY_BIN
 // Use the built React bundle and three real proxy processes. Only the two
-// external assistant protocols are simulated. No browser routes are mocked.
+// external assistant protocols are simulated. All responses come from real services.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
@@ -223,7 +223,25 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
     name: "screenshot.png", mimeType: "image/png", buffer: Buffer.from(image.split(",")[1], "base64"),
   });
   await page.locator("#composer .image-strip img").waitFor();
-  await submit(bc, "another machine");
+  // Truncate the second JSON object without changing Content-Length.
+  // The actual gateway must reject it before forwarding to the proxy.
+  const parts = [];
+  const upload = "**/sessions/*/images";
+  await page.route(upload, route => {
+    const request = route.request();
+    const { imageId, offset, data } = request.postDataJSON();
+    parts.push({ imageId, offset, size: data.length });
+    if (parts.length === 2) return route.continue({ postData: request.postData().slice(0, -1) + " " });
+    return route.continue();
+  });
+  const rejection = page.waitForResponse(r => r.url().endsWith("/images") && r.status() === 400);
+  const [failed] = await Promise.all([rejection, submit(bc, "another machine")]);
+  await page.unroute(upload);
+  assert.equal((await failed.json()).code, "invalid_body");
+  assert.ok(parts.length > 8);
+  assert.equal(parts[2].offset, parts[0].size);
+  assert.equal(parts[2].imageId, parts[1].imageId);
+  assert.ok(parts.slice(2).every(p => p.size <= 64 * 1024));
   assert.equal(saved(bc).same.rows[1][1][0].url, image);
   assert.equal(fs.existsSync(local(ac, "sessions.json")), false);
   await Promise.all([page.waitForResponse("**/sessions/*/history"), button("刷新对话").click()]);

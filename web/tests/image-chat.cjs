@@ -68,6 +68,41 @@ module.exports = function imageChat({ open, connect, stream, accepted, completed
     assert.equal(await preview.getAttribute("src"), screenshot);
   });
 
+  test("image chat recovers a rejected mobile upload before creating one Codex session with two images", async t => {
+    const page = await open(t, 360);
+    const project = { id: "p", agent: "codex", name: "SessionHub", cwd: "/work" };
+    await page.route("**/api/v1/projects", r => r.fulfill({ json: { projects: [project] } }));
+    const ids = [imageId, "b".repeat(32)];
+    const posts = [], uploads = [];
+    await page.route("**/projects/p/images", r => {
+      uploads.push(r.request().postDataJSON());
+      if (uploads.length === 1) return r.fulfill({ status: 400,
+        json: { code: "invalid_body", error: "provide a JSON object up to 1 MiB" } });
+      return r.fulfill({ json: { imageId: ids[uploads.length - 2], offset: screenshot.length } });
+    });
+    await page.route("**/projects/p/sessions", r => {
+      posts.push(r.request().postDataJSON());
+      return stream(r, [
+        { type: "session.created", sessionId: "C", cwd: project.cwd },
+        { type: "turn.accepted", sessionId: "C" },
+        { method: "item/completed", params: { threadId: "C", item: reply("收到两张图") } },
+        { method: "turn/completed", params: { threadId: "C", turn: { status: "completed" } } },
+      ]);
+    });
+    await connect(page, "codex");
+    await button(page, "新建会话").first().click();
+    await page.getByRole("dialog").getByRole("button", { name: /SessionHub/ }).click();
+    await transfer(page, "paste");
+    await button(page, "移除图片 1").waitFor();
+    await transfer(page, "paste");
+    await button(page, "移除图片 2").waitFor();
+    await page.locator("#message").fill("可以看到这个吗");
+    await button(page, "发送消息").click();
+    await page.getByText("收到两张图", { exact: true }).waitFor();
+    assert.deepEqual(uploads, Array(3).fill({ offset: 0, data: screenshot }));
+    assert.deepEqual(posts, [{ text: "可以看到这个吗", imageIds: ids }]);
+  });
+
   test("image chat failure leaves DSH draft editable and never submits an incomplete image", async t => {
     const page = await open(t);
     let sends = 0;
