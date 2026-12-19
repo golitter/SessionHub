@@ -100,7 +100,7 @@ func (a *api) start(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown project")
 		return
 	}
-	input := readMessage(w, r)
+	input := a.readMessage(w, r, "projects")
 	if input == nil {
 		return
 	}
@@ -140,8 +140,8 @@ func (a *api) start(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var id string
-	err := streamTurn(w, r, "", func(emit func(session.Event) error) error {
-		return adapter.StartSession(r.Context(), project.Cwd, input.text, func(event session.Event) error {
+	err := a.streamTurn(w, r, "", func(emit func(session.Event) error) error {
+		return adapter.StartSession(session.WithImages(r.Context(), input.images), project.Cwd, input.text, func(event session.Event) error {
 			if id == "" {
 				if event.Type != "session.created" || strings.TrimSpace(event.SessionID) == "" || event.Cwd != project.Cwd || !project.unchanged() {
 					return errors.New("the agent did not confirm the requested project")

@@ -98,6 +98,7 @@ func Send(ctx context.Context, adapter Adapter, id, text string, requestID *stri
 }
 
 type PageOptions struct {
+	OmitImages   bool   `json:"-"`
 	Limit        int    `json:"limit,omitempty"`
 	Cursor       string `json:"cursor,omitempty"`
 	IncludeModel bool   `json:"-"`
@@ -137,18 +138,22 @@ type HistoryPage struct {
 }
 
 type Event struct {
-	Type            string          `json:"type"`
-	SessionID       string          `json:"sessionId,omitempty"`
-	TurnID          string          `json:"turnId,omitempty"`
-	RequestID       string          `json:"requestId,omitempty"`
-	Cwd             string          `json:"cwd,omitempty"`
-	Independent     bool            `json:"independent,omitempty"`
-	Model           string          `json:"model,omitempty"`
-	ReasoningEffort string          `json:"reasoningEffort,omitempty"`
-	Method          string          `json:"method,omitempty"`
-	Params          json.RawMessage `json:"params,omitempty"`
-	Message         string          `json:"message,omitempty"`
-	ErrorCode       string          `json:"errorCode,omitempty"`
+	// Stop is bound to the native turn on this operation's own connection.
+	// Only the originating HTTP stream gets a short-lived, opaque token.
+	Stop            func(context.Context) error `json:"-"`
+	StopToken       string                      `json:"stopToken,omitempty"`
+	Type            string                      `json:"type"`
+	SessionID       string                      `json:"sessionId,omitempty"`
+	TurnID          string                      `json:"turnId,omitempty"`
+	RequestID       string                      `json:"requestId,omitempty"`
+	Cwd             string                      `json:"cwd,omitempty"`
+	Independent     bool                        `json:"independent,omitempty"`
+	Model           string                      `json:"model,omitempty"`
+	ReasoningEffort string                      `json:"reasoningEffort,omitempty"`
+	Method          string                      `json:"method,omitempty"`
+	Params          json.RawMessage             `json:"params,omitempty"`
+	Message         string                      `json:"message,omitempty"`
+	ErrorCode       string                      `json:"errorCode,omitempty"`
 
 	// Terminal signals that this event carries the turn's final outcome.
 	Terminal bool `json:"-"`

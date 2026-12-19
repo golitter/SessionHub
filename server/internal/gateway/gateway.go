@@ -39,12 +39,15 @@ func NewWithMailLogin(token string, records directory, hub transport, login *loc
 	// Keep partial results inside the browser background refresh budget.
 	g := gateway{registry: records, hub: hub, listTimeout: 5 * time.Second}
 	api := http.NewServeMux()
+	api.HandleFunc("POST /api/v1/projects/{id}/images", g.route("projects", "images"))
+	api.HandleFunc("POST /api/v1/sessions/{id}/images", g.route("sessions", "images"))
 	api.HandleFunc("GET /api/v1/projects", g.projects)
 	api.HandleFunc("GET /api/v1/sessions", g.sessions)
 	api.HandleFunc("GET /api/v1/sessions/{id}/history", g.route("sessions", "history"))
 	api.HandleFunc("POST /api/v1/projects/{id}/sessions", g.route("projects", "sessions"))
 	api.HandleFunc("POST /api/v1/sessions/{id}/messages", g.route("sessions", "messages"))
 	api.HandleFunc("POST /api/v1/sessions/{id}/queue", g.route("sessions", "queue"))
+	api.HandleFunc("POST /api/v1/sessions/{id}/stop", g.route("sessions", "stop"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/connect/{proxy}/{agent}", func(w http.ResponseWriter, r *http.Request) {
 		id, agent := r.PathValue("proxy"), r.PathValue("agent")

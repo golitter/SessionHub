@@ -59,7 +59,7 @@ func (a *api) offerQueue(w http.ResponseWriter, input *messageInput, conflict er
 }
 
 func (a *api) enqueue(w http.ResponseWriter, r *http.Request) {
-	input := readMessage(w, r)
+	input := a.readMessage(w, r, "queue")
 	if input == nil {
 		return
 	}

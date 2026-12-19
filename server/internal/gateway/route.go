@@ -50,7 +50,8 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 		}
 
 		ctx := r.Context()
-		if action == "history" || action == "queue" {
+		receipt := action == "queue" || action == "stop"
+		if action == "images" || action == "history" || receipt {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
@@ -65,6 +66,18 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 			return
 		}
 		defer resp.Body.Close()
+		if action == "images" && resp.StatusCode < 400 {
+			var receipt struct {
+				ID     string `json:"imageId"`
+				Offset int    `json:"offset"`
+			}
+			if resp.StatusCode != 200 || !readJSON(resp.Body, 1024, &receipt) || !bridge.ValidID(receipt.ID) || receipt.Offset <= 0 {
+				interrupted(w)
+				return
+			}
+			writeJSON(w, 200, receipt)
+			return
+		}
 		if resp.StatusCode >= 400 {
 			// These are session errors, never a challenge to the browser login.
 			var failure object
@@ -75,13 +88,14 @@ func (g gateway) route(kind, action string) http.HandlerFunc {
 			writeJSON(w, resp.StatusCode, failure)
 			return
 		}
-		if action == "history" || action == "queue" {
+		if action == "history" || receipt {
 			expected := 200
-			if action == "queue" {
+			if receipt {
 				expected = 202
 			}
 			var response object
-			if resp.StatusCode != expected || !readJSON(resp.Body, 64<<20, &response) || response.text("sessionId") != native {
+			if resp.StatusCode != expected || !readJSON(resp.Body, 64<<20, &response) || response.text("sessionId") != native ||
+				(action == "stop" && string(response["accepted"]) != "true") {
 				interrupted(w)
 				return
 			}

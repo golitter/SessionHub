@@ -59,7 +59,7 @@ func messageView(page session.HistoryPage) (session.HistoryPage, error) {
 			if err := json.Unmarshal(data, &item); err != nil {
 				return page, err
 			}
-			item.Content = slices.DeleteFunc(item.Content, func(c messageText) bool { return c.Type != "text" })
+			item.Content = slices.DeleteFunc(item.Content, func(c messageText) bool { return c.Type != "text" && c.Type != "image" })
 			encoded, err := json.Marshal(item)
 			if err != nil {
 				return page, err

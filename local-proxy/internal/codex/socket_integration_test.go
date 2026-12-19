@@ -42,6 +42,12 @@ func TestSharedSocketNative(t *testing.T) {
 			return
 		}
 		n := calls.Add(1)
+		if n == 3 {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Contains(body, []byte(`"input_image"`)) || !bytes.Contains(body, []byte(testPNG)) {
+				t.Errorf("missing image in direct model request: %v", err)
+			}
+		}
 		if n >= 4 {
 			var body struct {
 				Model     string
@@ -130,7 +136,8 @@ data: {"type":"response.completed","response":{"id":"resp_%[1]d","usage":{"input
 	}
 	before := history(other)
 	discard := func(session.Event) error { return nil }
-	if err := a.SendSessionMessage(ctx, first, "direct", discard); err != nil {
+	withImage := session.WithImages(ctx, []session.Image{{DataURL: testPNG}})
+	if err := a.SendSessionMessage(withImage, first, "direct", discard); err != nil {
 		t.Fatal(err)
 	}
 
@@ -174,6 +181,9 @@ data: {"type":"response.completed","response":{"id":"resp_%[1]d","usage":{"input
 	for i, text := range []string{"queued", "hold", "direct", "hi"} {
 		if !bytes.Contains(turns[i], []byte(`"text":"`+text+`"`)) {
 			t.Fatalf("missing %s in turn %d", text, i)
+		}
+		if hasUserImage(t, turns[i], testPNG) != (text == "direct") {
+			t.Fatalf("unexpected image association for turn %d", i)
 		}
 	}
 	// Only the other client set these parameters. The list and the next
@@ -223,6 +233,30 @@ data: {"type":"response.completed","response":{"id":"resp_%[1]d","usage":{"input
 	if len(before) != 1 || len(after) != 1 || !bytes.Equal(before[0], after[0]) {
 		t.Fatal("control thread changed")
 	}
+}
+
+func hasUserImage(t *testing.T, raw json.RawMessage, dataURL string) bool {
+	t.Helper()
+	var turn struct {
+		Items []struct {
+			Type    string
+			Content []struct{ Type, URL string }
+		}
+	}
+	if err := json.Unmarshal(raw, &turn); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range turn.Items {
+		if item.Type != "userMessage" {
+			continue
+		}
+		for _, part := range item.Content {
+			if part.Type == "image" && part.URL == dataURL {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func nativeSocket(t *testing.T, ctx context.Context, exe, model string) (Adapter, string) {

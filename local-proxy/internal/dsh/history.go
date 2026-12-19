@@ -23,12 +23,18 @@ type record struct {
 
 type block struct {
 	Type string `json:"type"`
-	Text string `json:"text"`
+	Text string `json:"text,omitempty"`
+	URL  string `json:"url,omitempty"`
+	ref  *imageRef
 }
 
 type message struct {
-	Content []block `json:"content"`
-	Source  struct {
+	Content []struct {
+		Type       string          `json:"type"`
+		Text       string          `json:"text"`
+		Attachment json.RawMessage `json:"attachment"`
+	} `json:"content"`
+	Source struct {
 		Kind  string `json:"kind"`
 		RPCID string `json:"rpcId"`
 	} `json:"source"`
@@ -175,7 +181,7 @@ func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInher
 				}
 				// System reminders, tool output and time context also use user/message.
 				if msg.Source.Kind == "user" {
-					current.Items = append(current.Items, item{Type: "userMessage", RequestID: msg.Source.RPCID, Content: []block{{Type: "text", Text: msg.text()}}})
+					current.Items = append(current.Items, item{Type: "userMessage", RequestID: msg.Source.RPCID, Content: msg.userContent()})
 				}
 			case "turn/start":
 				if len(current.Items) != 0 {
@@ -205,11 +211,15 @@ func (a *Adapter) ReadSessionHistory(ctx context.Context, id string, page sessio
 	result := session.HistoryPage{SessionID: id, Turns: []json.RawMessage{}}
 	var last int64
 	var encodeErr error
+	var budget imageBudget
 	err := a.walkTurns(ctx, id, page.Cursor, true, func(t turn) bool {
 		if page.Limit > 0 && len(result.Turns) == page.Limit {
 			next := strconv.FormatInt(last, 10)
 			result.NextCursor = &next
 			return false
+		}
+		if !page.OmitImages {
+			a.resolveImages(ctx, id, t, &budget)
 		}
 		raw, err := json.Marshal(t)
 		if err != nil {

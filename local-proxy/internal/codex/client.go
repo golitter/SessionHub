@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -45,15 +46,17 @@ type received struct {
 	err     error
 }
 
-// Each operation owns one App Server connection and issues one RPC at a time.
+// Each operation owns one App Server connection. A turn interrupt may
+// overlap an automatic decline on that connection.
 type client struct {
-	socket *websocket.Conn
-	stdin  io.WriteCloser
-	stdout *io.PipeReader
-	inbox  <-chan received
-	exited <-chan struct{}
-	cancel context.CancelFunc
-	nextID uint64
+	writeMu sync.Mutex
+	socket  *websocket.Conn
+	stdin   io.WriteCloser
+	stdout  *io.PipeReader
+	inbox   <-chan received
+	exited  <-chan struct{}
+	cancel  context.CancelFunc
+	nextID  uint64
 }
 
 func (a Adapter) open(ctx context.Context) (*client, error) {
@@ -231,6 +234,8 @@ func (c *client) call(ctx context.Context, method string, params any, result any
 }
 
 func (c *client) write(ctx context.Context, msg message) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

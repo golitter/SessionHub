@@ -1,5 +1,5 @@
 // Package bridge defines the private multiplexed protocol shared by the two
-// binaries. Only the six session operations cross the connection.
+// binaries. Only the listed session operations cross the connection.
 package bridge
 
 import (
@@ -60,11 +60,14 @@ func Allowed(method, path string) bool {
 	if err != nil || strings.TrimSpace(id) == "" || id == "." || id == ".." {
 		return false
 	}
+	if parts[2] == "images" {
+		return method == "POST" && (parts[0] == "sessions" || parts[0] == "projects")
+	}
 	switch parts[0] {
 	case "projects":
 		return method == "POST" && parts[2] == "sessions"
 	case "sessions":
-		return method == "GET" && parts[2] == "history" || method == "POST" && (parts[2] == "messages" || parts[2] == "queue")
+		return method == "GET" && parts[2] == "history" || method == "POST" && (parts[2] == "messages" || parts[2] == "queue" || parts[2] == "stop")
 	}
 	return false
 }

@@ -20,11 +20,13 @@ import (
 const responseWriteTimeout = 15 * time.Second
 
 type api struct {
+	images     imageStore
 	adapter    session.Adapter
 	projects   []Project
 	workspaces *workspaces
 	mu         sync.Mutex
 	active     map[string]bool
+	stops      map[string]*stopGrant
 	offers     map[string]queueOffer
 }
 
@@ -42,15 +44,19 @@ func NewRoutes(adapter session.Adapter, projects ...Project) http.Handler {
 	api := &api{
 		adapter: adapter, projects: append([]Project{}, projects...),
 		active: make(map[string]bool), offers: make(map[string]queueOffer),
+		stops: make(map[string]*stopGrant),
 	}
 	api.workspaces = newWorkspaces(adapter, api.projects)
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/projects/{id}/images", api.upload("projects"))
+	mux.HandleFunc("POST /api/v1/sessions/{id}/images", api.upload("sessions"))
 	mux.HandleFunc("GET /api/v1/projects", api.listProjects)
 	mux.HandleFunc("POST /api/v1/projects/{id}/sessions", api.start)
 	mux.HandleFunc("GET /api/v1/sessions", api.list)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/history", api.history)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/messages", api.send)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/queue", api.enqueue)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/stop", api.stop)
 	return mux
 }
 
@@ -108,6 +114,7 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported history view")
 		return
 	}
+	page.OmitImages = view == "messages"
 	page.IncludeModel = view == "" && page.Cursor == ""
 	result, err := a.adapter.ReadSessionHistory(r.Context(), sessionID, page)
 	if errors.Is(err, session.ErrSubagentUnavailable) {
@@ -123,14 +130,19 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 }
 
 type messageInput struct {
+	images    []session.Image
 	sessionID string
 	text      string
 	requestID *string
 }
 
-func readMessage(w http.ResponseWriter, r *http.Request) *messageInput {
+func jsonContent(r *http.Request) bool {
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if mediaType != "application/json" {
+	return mediaType == "application/json"
+}
+
+func (a *api) readMessage(w http.ResponseWriter, r *http.Request, kind string) *messageInput {
+	if !jsonContent(r) {
 		writeError(w, http.StatusUnsupportedMediaType, "use Content-Type: application/json")
 		return nil
 	}
@@ -140,6 +152,7 @@ func readMessage(w http.ResponseWriter, r *http.Request) *messageInput {
 		return nil
 	}
 	var body struct {
+		ImageIDs  []string        `json:"imageIds"`
 		Text      string          `json:"text"`
 		RequestID json.RawMessage `json:"requestId"`
 	}
@@ -150,7 +163,7 @@ func readMessage(w http.ResponseWriter, r *http.Request) *messageInput {
 		return nil
 	}
 	var extra json.RawMessage
-	if err := decoder.Decode(&extra); err != io.EOF || strings.TrimSpace(body.Text) == "" {
+	if err := decoder.Decode(&extra); err != io.EOF || (strings.TrimSpace(body.Text) == "" && len(body.ImageIDs) == 0) {
 		writeError(w, http.StatusBadRequest, "provide one JSON object with non-empty message text")
 		return nil
 	}
@@ -161,14 +174,31 @@ func readMessage(w http.ResponseWriter, r *http.Request) *messageInput {
 			return nil
 		}
 	}
-	return &messageInput{sessionID: sessionID, text: body.Text, requestID: requestID}
+	var images []session.Image
+	if len(body.ImageIDs) > 0 {
+		if kind == "queue" {
+			writeError(w, 400, "images cannot be queued")
+			return nil
+		}
+		var err error
+		images, err = a.images.take(kind+"/"+sessionID, body.ImageIDs)
+		if err != nil || session.ValidateImages(images) != nil {
+			writeError(w, 400, "图片已过期、格式不支持或超过大小限制，请重新选择。")
+			return nil
+		}
+		if strings.TrimSpace(body.Text) == "" {
+			body.Text = "请查看图片。"
+		}
+	}
+	return &messageInput{images: images, sessionID: sessionID, text: body.Text, requestID: requestID}
 }
 
 func (a *api) send(w http.ResponseWriter, r *http.Request) {
-	input := readMessage(w, r)
+	input := a.readMessage(w, r, "sessions")
 	if input == nil {
 		return
 	}
+	ctx := session.WithImages(r.Context(), input.images)
 	id, requestID := input.sessionID, input.requestID
 	reserved := a.reserve(input, false)
 	reader, canReplay := a.adapter.(session.CompletedReplayer)
@@ -178,13 +208,13 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
 		return
 	}
-	err := streamTurn(w, r, id, func(emit func(session.Event) error) error {
+	err := a.streamTurn(w, r, id, func(emit func(session.Event) error) error {
 		if !reserved {
-			return reader.ReplaySessionMessage(r.Context(), id, input.text, *requestID, emit)
+			return reader.ReplaySessionMessage(ctx, id, input.text, *requestID, emit)
 		}
-		return session.Send(r.Context(), a.adapter, id, input.text, requestID, emit)
+		return session.Send(ctx, a.adapter, id, input.text, requestID, emit)
 	})
-	if errors.Is(err, session.ErrActiveWriter) {
+	if errors.Is(err, session.ErrActiveWriter) && len(input.images) == 0 {
 		a.offerQueue(w, input, err)
 	} else if err != nil {
 		writeResult(w, nil, err)
@@ -193,13 +223,22 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 
 // Only pre-stream errors can still change the HTTP status. Once a native
 // session ID is known, failures belong to that session's event stream.
-func streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, send func(func(session.Event) error) error) error {
+func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, send func(func(session.Event) error) error) error {
+	var grant *stopGrant
+	defer func() { a.retireStop(sessionID, grant) }()
 	encoder := json.NewEncoder(w)
 	controller := http.NewResponseController(w)
 	var streaming, terminal bool
 	var acceptedID string
 	var writeErr error
 	emit := func(event session.Event) error {
+		if event.Terminal && grant != nil {
+			// Revoke immediately. Waiting for an in-flight interrupt must
+			// happen after the native event reader has returned.
+			a.mu.Lock()
+			delete(a.stops, sessionID)
+			a.mu.Unlock()
+		}
 		if err := r.Context().Err(); err != nil {
 			return err
 		}
@@ -217,6 +256,9 @@ func streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, send f
 		}
 		if event.RequestID != "" {
 			acceptedID = event.RequestID
+		}
+		if event.Type == "turn.accepted" && event.SessionID == sessionID && grant == nil {
+			grant = a.grantStop(&event)
 		}
 		event.Cwd = workspaceCwd(event.Cwd)
 		if writeErr = encoder.Encode(event); writeErr != nil {

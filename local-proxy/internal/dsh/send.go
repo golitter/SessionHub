@@ -103,7 +103,18 @@ func (a *Adapter) runTurn(ctx context.Context, id, cwd, text, requestID string, 
 			return err
 		}
 	}
-	if err := emit(session.Event{Type: "turn.accepted", SessionID: id, Cwd: cwd, RequestID: requestID}); err != nil {
+	accepted := session.Event{Type: "turn.accepted", SessionID: id, Cwd: cwd, RequestID: requestID}
+	if result.ID == "" {
+		turnCtx, end := context.WithCancel(ctx)
+		defer end()
+		accepted.Stop = func(stopCtx context.Context) error {
+			if turnCtx.Err() != nil {
+				return session.ErrBusy
+			}
+			return a.stopTurn(stopCtx, turnCtx, id, requestID, text)
+		}
+	}
+	if err := emit(accepted); err != nil {
 		return err
 	}
 	if !replay {
@@ -124,7 +135,7 @@ func (a *Adapter) submit(ctx context.Context, id, requestID, text string) error 
 	}
 	if err := a.call(ctx, "session/prompt", map[string]any{
 		"sessionId": id, "requestId": requestID, "mode": "queue",
-		"content": []block{{Type: "text", Text: text}},
+		"content": promptContent(ctx, text),
 	}, &receipt); err != nil {
 		return err
 	}
@@ -149,6 +160,10 @@ func (t turn) emitResult(id, requestID string, emit func(session.Event) error) e
 			return err
 		}
 		return failure
+	}
+	if t.Status == "aborted" {
+		t.ErrorCode = "aborted"
+		return fail(errors.New("已停止生成"))
 	}
 	if t.ErrorCode != "" {
 		return fail(fmt.Errorf("DSH turn failed (%s): %s", t.ErrorCode, failureHint(t.ErrorCode)))
@@ -266,7 +281,7 @@ func (a *Adapter) requestTurn(ctx context.Context, id, requestID, text string) (
 			if it.Type == "userMessage" && it.RequestID == requestID {
 				match = t
 				match.Items = t.Items[i+1:]
-				mismatch = it.Content[0].Text != text
+				mismatch = !matchesPrompt(ctx, it.Content, text)
 				return false
 			}
 		}

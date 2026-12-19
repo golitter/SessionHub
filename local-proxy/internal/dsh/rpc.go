@@ -60,7 +60,12 @@ func (a *Adapter) call(ctx context.Context, method string, arg, target any) erro
 			} `json:"error"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(&reply); err != nil {
+	limit := int64(64 << 20)
+	if method == "session/attachment" {
+		// One base64 image plus the attachment metadata and RPC envelope.
+		limit = 2 * session.MaxImageBytes
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, limit)).Decode(&reply); err != nil {
 		return fmt.Errorf("read DSH %s: %w", method, err)
 	}
 	if reply.RPCID != id {
@@ -76,6 +81,8 @@ func (a *Adapter) call(ctx context.Context, method string, arg, target any) erro
 			kind = session.ErrNotFound
 		case "subagent/catalog-diagnostic", "subagent/unauthorized":
 			kind = session.ErrSubagentUnavailable
+		case "session/attachment-invalid":
+			return fmt.Errorf("%w: DSH refused this attachment: %s", session.ErrInvalid, failure.Message)
 		case "gateway/bad-request":
 			kind = session.ErrInvalid
 		default:

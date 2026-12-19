@@ -126,20 +126,40 @@ func (a Adapter) ReadSessionHistory(ctx context.Context, sessionID string, page 
 	}
 	defer connection.close()
 
+	// Leave room below the gateway's 64 MiB JSON limit for escaping and
+	// metadata. A single native turn cannot be split across cursors.
+	return connection.readHistory(ctx, sessionID, page, 24<<20)
+}
+
+func (connection *client) readHistory(ctx context.Context, sessionID string, page session.PageOptions, budget int) (session.HistoryPage, error) {
 	params := struct {
 		session.PageOptions
 		ThreadID      string `json:"threadId"`
 		ItemsView     string `json:"itemsView"`
 		SortDirection string `json:"sortDirection"`
 	}{page, sessionID, "full", "desc"}
-	var result pageResult[json.RawMessage]
-	if err := connection.call(ctx, "thread/turns/list", params, &result, nil); err != nil {
-		return session.HistoryPage{}, err
+	for {
+		var result pageResult[json.RawMessage]
+		if err := connection.call(ctx, "thread/turns/list", params, &result, nil); err != nil {
+			return session.HistoryPage{}, err
+		}
+		if result.Data == nil {
+			result.Data = []json.RawMessage{}
+		}
+		size := 0
+		for _, raw := range result.Data {
+			size += len(raw)
+		}
+		if size <= budget || len(result.Data) <= 1 {
+			return session.HistoryPage{SessionID: sessionID, Turns: result.Data, NextCursor: result.NextCursor}, nil
+		}
+		// Never trim a page while keeping its original nextCursor. Ask Codex
+		// for a smaller page from the same position so no turns are skipped.
+		if params.Limit > 0 && len(result.Data) > params.Limit {
+			return session.HistoryPage{}, errors.New("Codex exceeded the requested history limit")
+		}
+		params.Limit = len(result.Data) / 2
 	}
-	if result.Data == nil {
-		result.Data = []json.RawMessage{}
-	}
-	return session.HistoryPage{SessionID: sessionID, Turns: result.Data, NextCursor: result.NextCursor}, nil
 }
 
 func (a Adapter) StartSession(ctx context.Context, cwd, text string, emit func(session.Event) error) error {
@@ -175,7 +195,7 @@ func (a Adapter) StartSession(ctx context.Context, cwd, text string, emit func(s
 	return connection.startTurn(ctx, target, text, emit)
 }
 
-// SendSessionMessage resumes an existing Codex session and starts a turn with text.
+// SendSessionMessage resumes an existing Codex session and starts a turn with text and any images.
 // It emits events until the turn finishes, the request is canceled, or an error occurs.
 func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string, emit func(session.Event) error) error {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(text) == "" {
@@ -227,10 +247,18 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 	var started struct {
 		Turn turn `json:"turn"`
 	}
-	if err := connection.call(ctx, "turn/start", map[string]any{
-		"threadId": sessionID,
-		"input":    []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}},
-	}, &started, func(msg message) { early = append(early, msg) }); err != nil {
+	input := []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}}
+	// Send validated data URLs directly. In particular, never let a browser
+	// choose a localImage path on the Codex host.
+	for _, image := range session.Images(ctx) {
+		input = append(input, map[string]any{"type": "image", "url": image.DataURL})
+	}
+	stop := newInterrupt(connection.socket != nil)
+	params := map[string]any{"threadId": sessionID, "input": input}
+	if stop.clientID != "" {
+		params["clientUserMessageId"] = stop.clientID
+	}
+	if err := connection.call(ctx, "turn/start", params, &started, func(msg message) { early = append(early, msg) }); err != nil {
 		return err
 	}
 	if started.Turn.ID == "" {
@@ -239,10 +267,19 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := emit(session.Event{
+	accepted := session.Event{
 		Type: "turn.accepted", SessionID: sessionID, TurnID: started.Turn.ID, Cwd: target.Cwd,
 		Model: target.Model, ReasoningEffort: target.ReasoningEffort,
-	}); err != nil {
+	}
+	defer close(stop.reply)
+	turnCtx, end := context.WithCancel(ctx)
+	defer end()
+	if started.Turn.Status == "inProgress" && (connection.socket == nil || stop.clientID != "") {
+		accepted.Stop = func(stopCtx context.Context) error {
+			return stop.stop(stopCtx, turnCtx, connection, sessionID, started.Turn.ID)
+		}
+	}
+	if err := emit(accepted); err != nil {
 		return err
 	}
 	for {
@@ -259,7 +296,10 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 				return fmt.Errorf("wait for Codex turn: %w", err)
 			}
 		}
-		if done, err := connection.emitTurnEvent(ctx, msg, sessionID, started.Turn.ID, emit); done || err != nil {
+		if stop.receive(msg) {
+			continue
+		}
+		if done, err := connection.emitTurnEvent(ctx, msg, sessionID, started.Turn.ID, stop, emit); done || err != nil {
 			return err
 		}
 	}
@@ -268,6 +308,9 @@ func (connection *client) startTurn(ctx context.Context, target thread, text str
 // QueueSessionMessage leaves the existing writer in charge of the turn.
 // A queue receipt is not a turn ID. Never retry an uncertain submission.
 func (a Adapter) QueueSessionMessage(ctx context.Context, sessionID, text, requestID string) (string, error) {
+	if len(session.Images(ctx)) > 0 {
+		return "", fmt.Errorf("%w: images require a direct turn", session.ErrQueueUnsupported)
+	}
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%w: session ID and message text are required", session.ErrInvalid)
 	}
@@ -309,7 +352,7 @@ func (a Adapter) QueueSessionMessage(ctx context.Context, sessionID, text, reque
 	return receipt.ID, nil
 }
 
-func (c *client) emitTurnEvent(ctx context.Context, msg message, sessionID, turnID string, emit func(session.Event) error) (bool, error) {
+func (c *client) emitTurnEvent(ctx context.Context, msg message, sessionID, turnID string, stop *interrupt, emit func(session.Event) error) (bool, error) {
 	if msg.Method == "" || len(msg.Params) == 0 {
 		return false, nil
 	}
@@ -335,6 +378,10 @@ func (c *client) emitTurnEvent(ctx context.Context, msg message, sessionID, turn
 	completed := msg.Method == "turn/completed"
 	if eventTurnID != turnID && (eventTurnID != "" || completed || c.socket != nil) {
 		return false, nil
+	}
+	if completed && event.Turn.Status == "interrupted" {
+		// The native interrupted event can precede the RPC reply.
+		stop.receive(message{ID: json.RawMessage(interruptID), Result: json.RawMessage("{}")})
 	}
 	if err := emit(session.Event{Type: "codex.event", Method: msg.Method, Params: msg.Params, Terminal: completed}); err != nil {
 		return false, err
