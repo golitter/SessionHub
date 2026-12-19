@@ -182,7 +182,7 @@ GET /api/v1/sessions/session-a/history?limit=25&images=only
 
 直连与统一后端使用相同的两步读取流程。沿用[登录与连接](#登录与连接)中的凭据。以下示例使用占位会话 ID 和文件 ID。
 
-1. 请求 `GET /sessions/{id}/history?view=messages`。Codex 和 DSH 的轮次可以包含 `files` 数组，每项有 `id`、`name`、`kind` 和字节数 `size`，不含文件内容。每轮最多 8 个，`kind` 为 `markdown`、`pdf`、`code` 或 `text`。没有可读文件时可以省略数组。图片视图不返回文件卡片。
+1. 请求 `GET /sessions/{id}/history?view=messages`。Codex 和 DSH 的轮次可以包含 `files` 数组，每项有 `id`、`name`、`kind` 和字节数 `size`，不含文件内容。每轮最多 8 个，`kind` 为 `markdown`、`pdf`、`code` 或 `text`。没有可读文件时可以省略数组。图片视图不返回文件卡片。可选的 `targets` 数组记录本轮中指向该文件的已核验路径写法，使用正斜杠，已解码并去掉片段和开头的 `./`。例如正文指向 `./docs/report.md` 时可返回 `"targets":["docs/report.md"]`。仅在本轮唯一匹配时启用正文预览，缺少字段时不要根据文件名猜测。
 2. 请求 `GET /sessions/{id}/files?id={fileId}`。仅传一个由代理签发的 64 位小写十六进制 ID，不传文件名或路径。统一后端使用全局会话 ID，文件 ID 原样传递。成功时返回 HTTP `200` 和 JSON 对象，`data` 为原文件的标准 Base64 编码，无 data URL 前缀，解码后最多 10 MiB。
 
 ```json

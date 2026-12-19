@@ -70,6 +70,7 @@ DSH 的[历史首页](../../local-proxy/internal/dsh/history.go)能补充上次�
 ## 文件卡片与预览
 
 - [代理](../../local-proxy/internal/httpapi/output.go)只在精简历史里为助手提到的文件签发 ID。它先核对会话与目录，再按[路径规则](../../local-proxy/internal/httpapi/output_paths.go)过滤候选项。直接发送成功后，网页将下一次前台历史检查提前至约 500 毫秒，等原生记录确认后展示卡片。
+- [正文链接](../../web/src/features/chat/Markdown.tsx)用[同一轮文件的目标地址](../../web/src/api/outputFiles.ts)匹配 Markdown 链接。匹配时去掉片段、解码一次并移除开头的 `./`。只有唯一匹配才调用文件卡片的预览方法。未匹配的链接保留原文。预览中的 Markdown 没有会话文件映射，里面的链接不会打开其他文件。
 - [文件卡片](../../web/src/features/chat/OutputDocuments.tsx)只持有元数据。打开时，[客户端](../../web/src/api/outputFiles.ts)核对返回的会话、文件信息和字节数。切换会话或关闭预览会取消未完成的请求。统一模式由[网关](../../server/internal/gateway/files.go)核对来源返回的会话和文件 ID，改写会话 ID 后交给网页。
 - Markdown 复用消息渲染器。[代码预览](../../web/src/features/chat/CodeOutput.tsx)分段显示大文件。[PDF 预览](../../web/src/features/chat/PdfOutput.tsx)从本地静态资源按需加载 PDF.js，逐页绘制到画布。下载使用原始字节，无需向第三方服务传送文件。
 
