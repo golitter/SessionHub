@@ -106,7 +106,7 @@
 | 请求 | 参数 | 返回字段 |
 | --- | --- | --- |
 | `GET /sessions` | 可选 `cwd`、`limit`、`cursor` | `sessions`、`nextCursor` |
-| `GET /sessions/{id}/history` | 可选 `limit`、`cursor`、`view` | `sessionId`、`turns`、`nextCursor` |
+| `GET /sessions/{id}/history` | 可选 `limit`、`cursor`、`view`、`model`、`images` | `sessionId`、`turns`、`nextCursor` |
 
 从列表取 `id`，编码为一个 URL 路径段。直连返回原生 ID，统一后端返回全局 ID。不要用标题或目录作 ID。以下参数只适用于上表对应的接口。
 
@@ -118,6 +118,17 @@
 | `model` | 历史首页用 `view=messages&model=1` 可请求 DSH 补查模型信息。普通精简轮询不补查。 |
 | `images` | 历史接口传 `images=only` 时，保留轮次标识、用户消息顺序、回执和图片，省略文字正文、工具和助手消息。使用对应文字页的 `cursor` 和 `limit`，不能与 `view=messages` 同传。 |
 | `cursor` | 首页省略。翻页时保留原筛选条件，将同一接口上页的 `nextCursor` 原样作为查询参数值进行 URL 编码。返回 `null` 表示已到末页。列表和历史的游标不可混用。 |
+
+以会话 `session-a` 的最新 25 轮为例，客户端可分两次请求，先显示文字，再按需取图。实际使用时将 `session-a` 替换为列表返回并编码后的 ID。
+
+```http
+GET /api/v1/sessions/session-a/history?limit=25&view=messages
+GET /api/v1/sessions/session-a/history?limit=25&images=only
+```
+
+- DSH 首页需要补查模型时，在第一条请求后加 `&model=1`。文字页没有图片标记时可跳过第二条请求。
+- 翻页取图要复用请求该文字页时传入的 `cursor`。该页返回的 `nextCursor` 指向更早的一页。
+- 两次请求之间可能有新消息写入。合并时按会话、轮次 ID 和轮内用户消息顺序定位，核对可用的回执 ID 和图片数量。无法匹配时保留占位，避免把其他消息的图片按页内行号填入当前对话。
 
 列表项格式如下。时间戳 `updatedAt` 的单位是秒。DSH 切换工作目录后，`cwd` 是当前目录，`originalCwd` 表示不同的创建目录。代理按创建目录识别 DSH 独立会话。独立会话带 `independent: true`，不提供 `historyProjectId`。可在原目录新建的普通历史会话会返回 `historyProjectId`。只读、待升级、保留目录和目录失效的历史记录不会提供该标识。
 
