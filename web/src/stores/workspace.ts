@@ -19,6 +19,8 @@ import { Repository } from "@/features/sessions/repository"
 import { foregroundSync } from "@/features/sessions/sync"
 import { readDeadline, withReadBudget } from "@/lib/deadlines"
 
+type ReadMode = "initial" | "older" | "reload" | "queue"
+
 interface View {
   connected: boolean
   status: string
@@ -70,6 +72,7 @@ export class Workspace {
   }
   private listTask?: AbortController
   private readTask?: AbortController
+  private cachedReadError?: string
   private sendTask?: AbortController
   private queueTimer?: ReturnType<typeof setTimeout>
   private lastListRead = 0
@@ -135,6 +138,7 @@ export class Workspace {
     this.readTask?.abort()
     this.sendTask?.abort()
     this.listTask = this.readTask = this.sendTask = undefined
+    this.cachedReadError = undefined
     this.pendingRestore = undefined
     this.outbox.lock(clear)
     this.repo.api.cache.clear()
@@ -207,18 +211,13 @@ export class Workspace {
     this.sync.stop()
     this.readTask?.abort()
     this.readTask = undefined
+    this.cachedReadError = undefined
     if (this.view.connected && !missing && remember) rememberSession(current)
-    this.set({
-      current,
-      missing,
-      reading: false,
-      history: "ready",
-      notice: "",
-      status: this.view.connected ? "已连接" : "未连接",
-    })
+    const selection = { current, missing, status: this.view.connected ? "已连接" : "未连接" }
     if (this.view.connected && current && !current.projectId && !(missing && current.proxyId))
-      void this.loadHistory("initial")
-    else this.sync.schedule()
+      return void this.readHistory(current, "initial", selection)
+    this.set({ ...selection, reading: false, history: "ready", notice: "" })
+    this.sync.schedule()
   }
 
   private async updateList(signal: AbortSignal, cursor?: Cursor, passive = false) {
@@ -349,11 +348,7 @@ export class Workspace {
     this.set({ current: withModel(current, selection) })
   }
 
-  private async refreshHistory(
-    session: Session,
-    signal: AbortSignal,
-    mode: "initial" | "older" | "reload" | "queue" | "sync",
-  ) {
+  private async refreshHistory(session: Session, signal: AbortSignal, mode: ReadMode | "sync") {
     const { received, changed, selection } = await this.repo.history(
       session,
       signal,
@@ -363,29 +358,49 @@ export class Workspace {
     signal.throwIfAborted()
     if (selection) this.applyModel(session, selection)
     const notice = this.outbox.reconcile(session, received)
-    if (notice !== undefined) this.set({ notice })
+    // Queue and foreground reads can recover a failed cached return. Don't
+    // clear a newer notice about a send or a receipt in the meantime.
+    if (notice !== undefined || this.view.notice === this.cachedReadError)
+      this.set({ notice: notice ?? "" })
+    this.cachedReadError = undefined
     return changed
   }
 
-  async loadHistory(mode: "initial" | "older" | "reload" | "queue" = "reload") {
-    const { connected, current, history } = this.view
+  async loadHistory(mode: ReadMode = "reload") {
+    const { connected, current } = this.view
     if (!connected || !current || current.projectId || this.sendTask || this.readTask) return
+    return this.readHistory(current, mode)
+  }
+
+  private async readHistory(
+    current: Session,
+    mode: ReadMode,
+    selection?: Pick<View, "current" | "missing" | "status">,
+  ) {
     this.sync.stop()
     clearTimeout(this.queueTimer)
     const task = new AbortController()
     const background = mode === "queue"
     const timer = readDeadline(task, background ? this.outbox.pending(current.id)?.until : undefined)
     this.readTask = task
-    // A queue poll must leave a failed initial read visible until it succeeds.
-    // Otherwise a second failure can leave the view stuck on "loading".
-    const initial = !background && (mode === "initial" || history === "failed")
+    // Publish the selection and send lock together. A cached empty page is
+    // also valid. Never borrow the previous selection's loading/error state.
+    const { api } = this.repo
+    const history = mode === "initial" ? "ready" : this.view.history
+    // Keep initial reconciliation for cached returns, but only replace the
+    // transcript with a loading/error screen when there is no usable page.
+    const blocking =
+      mode === "initial"
+        ? api.cache.getQueryData(api.historyKey(current)) === undefined
+        : !background && history === "failed"
     this.set({
+      ...selection,
       reading: true,
-      history: initial ? "loading" : history,
+      history: blocking ? "loading" : history,
       notice: background ? this.view.notice : "",
     })
     try {
-      await this.refreshHistory(current, task.signal, initial ? "initial" : mode)
+      await this.refreshHistory(current, task.signal, blocking ? "initial" : mode)
       if (this.readTask === task) {
         this.set({
           history: "ready",
@@ -395,9 +410,11 @@ export class Workspace {
       return true
     } catch (error) {
       if (this.readTask !== task || background || task.signal.reason?.name === "AbortError") return
-      if (current.proxyId && error instanceof ApiError && error.proxyOffline)
-        this.pendingRestore = current
-      this.set({ history: initial ? "failed" : history, notice: failure(task.signal.reason || error) })
+      const offline = !!current.proxyId && error instanceof ApiError && !!error.proxyOffline
+      if (offline) this.pendingRestore = current
+      const notice = failure(task.signal.reason || error)
+      if (mode === "initial" && !blocking) this.cachedReadError = notice
+      this.set({ history: blocking ? "failed" : history, missing: offline || this.view.missing, notice })
     } finally {
       clearTimeout(timer)
       if (this.readTask === task) {
@@ -489,6 +506,7 @@ export class Workspace {
     this.listTask = undefined
     const task = new AbortController()
     this.sendTask = task
+    this.cachedReadError = undefined
     this.set({ sending: live ? "send" : "queue", listing: false, notice: "" })
     const timer = setTimeout(
       () => {
