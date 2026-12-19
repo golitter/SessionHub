@@ -61,6 +61,12 @@ DSH 的[历史首页](../../local-proxy/internal/dsh/history.go)能补充上次�
 - [对话视图](../../web/src/features/chat/Chat.tsx)在更新时比较当前滚动位置和更新前的底部位置。读者停留在底部附近时跟随新回复。[虚拟滚动](../../web/src/features/chat/useTurnWindow.ts)在超过 20 轮时动态测量高度，保留视口中的轮次并向上下各多渲染 4 轮，在加载旧页和图片时用可见轮次的位置修正滚动。当前标签页在内存中最多记住 50 个会话的阅读位置。切回会话时，若目标轮次仍在缓存中，就恢复原位置。刷新页面会清除这些位置。
 - [消息组件](../../web/src/features/chat/Message.tsx)以纯文本展示正在接收的回复。流式接收结束后和读取历史时，助手消息使用 [Markdown 渲染](../../web/src/features/chat/Markdown.tsx)。解析表格前先处理[公式和行内代码](../../web/src/features/chat/literals.ts)。原始 HTML 中的公式恢复为源码，引用式链接和图片的地址定义在原位置保留。复制代码时使用解析后的代码块内容，去除引用或列表前缀并保留代码本身的缩进。复制整条回复时保留原始 Markdown。
 
+## 文件卡片与预览
+
+- [代理](../../local-proxy/internal/httpapi/output.go)只在精简历史里为助手提到的文件签发 ID。它先核对会话与目录，再按[路径规则](../../local-proxy/internal/httpapi/output_paths.go)过滤候选项。直接发送成功后，网页将下一次前台历史检查提前至约 500 毫秒，等原生记录确认后展示卡片。
+- [文件卡片](../../web/src/features/chat/OutputDocuments.tsx)只持有元数据。打开时，[客户端](../../web/src/api/outputFiles.ts)核对返回的会话、文件信息和字节数。切换会话或关闭预览会取消未完成的请求。统一模式由[网关](../../server/internal/gateway/files.go)核对来源返回的会话和文件 ID，改写会话 ID 后交给网页。
+- Markdown 复用消息渲染器。[代码预览](../../web/src/features/chat/CodeOutput.tsx)分段显示大文件。[PDF 预览](../../web/src/features/chat/PdfOutput.tsx)从本地静态资源按需加载 PDF.js，逐页绘制到画布。下载使用原始字节，无需向第三方服务传送文件。
+
 ## 统一后端的会话定位
 
 [后端](../../server/internal/gateway/gateway.go)在列表中增加 `proxies`。网页根据这个字段识别统一模式，空数组表示没有配置代理。侧栏用代理 ID、助手和工作目录分组。会话 ID 和项目 ID 由服务端分别编码，内含稳定代理 ID、助手、资源类型及原生 ID。网页用返回的 ID 路由请求和隔离输入、查询缓存及排队回执。来源切换或首页排序变化时保留已选会话，原生 ID 用于搜索和详情展示。

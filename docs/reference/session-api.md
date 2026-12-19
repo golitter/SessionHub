@@ -178,6 +178,28 @@ GET /api/v1/sessions/session-a/history?limit=25&images=only
 }
 ```
 
+## 助手回复中的文件
+
+直连与统一后端使用相同的两步读取流程。沿用[登录与连接](#登录与连接)中的凭据。以下示例使用占位会话 ID 和文件 ID。
+
+1. 请求 `GET /sessions/{id}/history?view=messages`。Codex 和 DSH 的轮次可以包含 `files` 数组，每项有 `id`、`name`、`kind` 和字节数 `size`，不含文件内容。每轮最多 8 个，`kind` 为 `markdown`、`pdf`、`code` 或 `text`。没有可读文件时可以省略数组。图片视图不返回文件卡片。
+2. 请求 `GET /sessions/{id}/files?id={fileId}`。仅传一个由代理签发的 64 位小写十六进制 ID，不传文件名或路径。统一后端使用全局会话 ID，文件 ID 原样传递。成功时返回 HTTP `200` 和 JSON 对象，`data` 为原文件的标准 Base64 编码，无 data URL 前缀，解码后最多 10 MiB。
+
+```json
+{
+  "sessionId": "session-a",
+  "id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "name": "report.md",
+  "kind": "markdown",
+  "size": 4,
+  "data": "IyBPSw=="
+}
+```
+
+客户端应核对会话、文件 ID、名称、类型和实际字节数。文件 ID 只在签发它的代理和会话下使用，不能代替登录。代理重启后应重新读取历史。目标不可用时不要尝试拼接路径。文件访问范围见[使用指南](../guides/usage.md#查看助手回复中的文件)。
+
+请求缺少 ID、重复传 ID 或增加其他查询参数返回 `400`。文件已变更、已删除、引用消失、代理签发记录过期或无法核实授权时返回 `404`。刷新历史可取得仍符合条件的文件的新 ID。代理每次只保留最近签发的 2048 个 ID。重新验证时最多查 10 页会话列表、从原游标起查 4 页历史，超过查找范围时也可能需要重新加载对应历史页。
+
 ## 图片上传
 
 在首条消息前请求 `POST /projects/{id}/images`，续聊前请求 `POST /sessions/{id}/images`。使用与提交消息相同的目标 ID、认证和 JSON 请求头。按顺序拆分一张图片的完整 ASCII data URL，每段最多 768 KiB，最多 48 段。网页默认每段 384 KiB。若统一后端在转发前明确拒收分块（400 对应 `invalid_body` 或 `upload_interrupted`，408 对应 `upload_timeout`，413 对应 `upload_too_large`），网页从上次确认的偏移量改用 64 KiB 分块，将 JSON 编成 UTF-8 字节后提交。本次上传只降一次，未收到回执或回执不匹配时停止上传，不自动提交消息。首段示例如下。
@@ -291,7 +313,7 @@ Codex 在 `thread/resume` 阶段明确报告目标会话已有写入方，或[�
 
 网页首次连接时，确认或恢复登录、获取项目和会话列表、定位上次会话共用 60 秒。其中定位后续分页最多使用 12 秒，失败时可以先使用首页。此后每次读取列表或手动加载历史最多等待 60 秒。直接发送最多等待 5 分 30 秒，排队回执最多等待 30 秒。从点击确认起两分钟内，网页先核对最近 3 轮，必要时按游标补读到上次可见的位置。更早的记录可以手动翻页核对。停止跟踪不会撤回已提交的消息。
 
-共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，其中列表请求在直连时最多占 8 秒，在统一后端模式下连同项目和定位查询最多占 12 秒。失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。
+共享连接见 [Codex Unix 套接字](../../local-proxy/internal/codex/socket.go)。网页在前台用 `?limit=3&view=messages` 跟进已打开的会话，必要时沿游标补足未看到的轮次。网页直接发送成功后约 500 毫秒先核对一次精简历史。空闲约每 8 秒检查，未结束约每 3 秒检查，列表约每 24 秒更新。单次自动检查限时 20 秒，其中列表请求在直连时最多占 8 秒，在统一后端模式下连同项目和定位查询最多占 12 秒。失败后延长间隔至最多 60 秒。排队跟踪使用独立的两分钟时限。
 
 - 网页实现见[请求与缓存](../../web/src/api/client.ts)、[流式事件](../../web/src/api/stream.ts)、[前台同步](../../web/src/features/sessions/sync.ts)和[工作区与排队跟踪](../../web/src/stores/workspace.ts)。
 - 代理实现见[浏览器登录](../../local-proxy/internal/httpapi/browser.go)、[项目选择与新建](../../local-proxy/internal/httpapi/projects.go)、[工作目录分配和历史复核](../../local-proxy/internal/httpapi/workspaces.go)、[排队确认](../../local-proxy/internal/httpapi/queue.go)、[Codex 适配器](../../local-proxy/internal/codex/adapter.go)和 [DSH 发送逻辑](../../local-proxy/internal/dsh/send.go)。

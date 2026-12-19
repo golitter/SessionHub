@@ -59,6 +59,7 @@ pnpm --dir web test:e2e "$work/sessionhub"
 pnpm --dir web test:dev "$work/sessionhub"
 node web/tests/long-chat.cjs
 node web/tests/cached-switch.cjs
+node web/tests/output-documents.cjs
 ```
 
 - `build` 先进行 TypeScript 检查，再把静态文件写入 `web/static/dist/`。每次修改前端后都要重新构建并编译 Go 程序，才能通过可执行文件验收新版。
@@ -73,6 +74,8 @@ node --test-name-pattern='DSH|Codex|queue|delivery|examples|incomplete native|dr
 ```
 
 ### 长会话、图片和停止生成
+
+[文档预览脚本](../../web/tests/output-documents.cjs)以临时构建和模拟接口检查桌面抽屉、手机全屏、Markdown 外链和 HTML 不执行、代码复制、PDF 翻页缩放、下载字节一致性和跨会话取消。配合[多代理脚本](../../web/tests/multi-proxy.cjs)核对打包版的文件读取。三个来源使用相同原生会话 ID 和文件名，预期各自显示本来源的标题，跨来源重用文件 ID 返回 `404`。
 
 [长会话脚本](../../web/tests/long-chat.cjs)在 Vite 下模拟历史分页和流式回复。预期移动端加载 500 轮历史时，页面同时挂载的消息节点少于 60 个。聚焦消息区后按 Home 可以回到开头。在 1000 轮会话中途切换到别处再返回，应恢复到离开时的轮次。向上翻页、图片延迟加载和后台新消息都不应把读者拉到底部。
 
@@ -148,6 +151,14 @@ node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
 4. 发送 `WEB-NEW-C`，等回复完成，在“会话详情”记下 C 的原生 ID 和工作目录。刷新打开 C，发送 `WEB-NEXT-C`。核对 C 只有两轮，A、B 都没变，再回到 A。
 5. 在测试用户的配置目录写入 [`sessionhub/projects.json`](../guides/usage.md#配置可新建会话的项目)，按顺序列出两个已存在的目录。用另一个端口启动测试代理，省略所有项目参数，检查侧栏顺序。再将文件改为 `{"projects":[]}`，重启测试代理，确认仍能打开独立会话草稿。点 C 所属历史项目的“＋”另发 `WEB-NEW-D`，核对 D 与 C 的助手、机器和目录相同，ID 不同。完成后停止该测试进程。
 
+### 助手输出文件
+
+在测试代理上为 Codex 和 DSH 各新建一条独立会话。使用不含私人数据的样例，让助手在当前目录写入 `report.md`、两页的 `report.pdf` 和 `summary.py`，并在回复中给出三个相对链接。为两条会话使用不同的报告标题。
+
+1. 等对话同步后，预期两个助手的回复下各有三张文件卡片。打开 Markdown，核对标题和源码。切换会话后重新预览，标题应随会话变化。
+2. 用手机打开 PDF，翻到第二页并调整缩放。返回对话后预览代码，检查行号和复制内容。下载报告并与对应工作目录的原文件逐字节比较。
+3. 删除一份测试报告后再次请求原文件，预期无法下载。刷新对话后不再列出该报告。另一条会话的同名文件应仍可读取。断开登录后原接口应返回 `401`。
+
 ### 手机图片与会话切换
 
 在手机上连接 HTTPS 统一后端，分别为 Codex 和 DSH 准备允许写入的测试会话。用两张容易区分且不含敏感内容的图片。另选一个不同来源的会话作为对照。
@@ -209,6 +220,8 @@ node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
 ## 实测结果
 
 ### 2026 年 12 月 19 日
+
+- 文件预览阶段在 Linux 上通过 110 个前端单元测试和 8 个文档预览浏览器用例。多代理测试使用模拟 Codex 和 DSH、真实代理进程与临时统一后端，核对三个来源的同名报告预览、下载和文件 ID 隔离。代理接口测试已为 Windows amd64 和 macOS arm64 交叉编译。真实助手生成的报告、手机真机及 Windows 真机仍需按[助手输出文件](#助手输出文件)验收。
 
 - Linux 版 `deaf086` 通过 Go 竞态测试和 `go vet`。前端通过 104 个单元测试、169 个打包版 Chromium 用例、7 个开发模式用例、8 个长会话用例、1 个缓存切换用例和 1 个多代理用例。浏览器自动化验证了延迟响应下的显示顺序，未测量手机网络耗时。
 - HTTPS 统一后端更新后，原长期网页密钥可重新登录，项目列表可读取，Codex 和 DSH 来源均在线。邮件服务接受了一次启动邮件请求，未核对收件箱。
