@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, type RefObject } from "react"
 import { ArrowDown } from "lucide-react"
+import type { ImageUploadProgress } from "@/api/client"
 import { useWorkspace, useView, useTimeline } from "@/app/context"
 import { Button, IconButton } from "@/components/ui/button"
 import { examples } from "@/features/projects/examples"
@@ -16,6 +17,40 @@ interface Props {
   choose: () => void
   input: RefObject<HTMLTextAreaElement | null>
   mobile: boolean
+}
+
+function byteSize(bytes: number) {
+  if (bytes < 1024) return bytes + " B"
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KiB"
+  return (bytes / (1024 * 1024)).toFixed(2) + " MiB"
+}
+
+function UploadStatus({ image, count, uploadedBytes, totalBytes }: ImageUploadProgress) {
+  if (uploadedBytes === totalBytes)
+    return (
+      <p className="thinking" role="status">
+        图片上传完成，正在提交…
+      </p>
+    )
+  const percent = Math.floor((uploadedBytes * 100) / totalBytes)
+  return (
+    <div className="thinking w-full max-w-sm" role="status">
+      <div className="flex flex-wrap justify-between gap-x-3 tabular-nums">
+        <span>
+          正在上传图片 {image}/{count} · {percent}%
+        </span>
+        <span>
+          {byteSize(uploadedBytes)} / {byteSize(totalBytes)}
+        </span>
+      </div>
+      <progress
+        aria-label="图片上传总进度"
+        className="block h-2 w-full mt-2 accent-(--primary)"
+        max={totalBytes}
+        value={uploadedBytes}
+      />
+    </div>
+  )
 }
 
 export default function Chat({ choose, input, mobile }: Props) {
@@ -117,12 +152,16 @@ export default function Chat({ choose, input, mobile }: Props) {
             {current && live && (
               <>
                 <Question text={live.prompt} images={live.images} />
-                <Answer
-                  session={current}
-                  text={live.answer}
-                  streaming
-                  progress={live.answer ? "生成中" : live.accepted ? "已接受" : "发送中"}
-                />
+                {live.upload ? (
+                  <UploadStatus {...live.upload} />
+                ) : (
+                  <Answer
+                    session={current}
+                    text={live.answer}
+                    streaming
+                    progress={live.answer ? "生成中" : live.accepted ? "已接受" : "发送中"}
+                  />
+                )}
               </>
             )}
           </div>

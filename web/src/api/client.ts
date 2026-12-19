@@ -75,6 +75,13 @@ function query(params: {
   return search.size ? "?" + search : ""
 }
 
+export interface ImageUploadProgress {
+  image: number
+  count: number
+  uploadedBytes: number
+  totalBytes: number
+}
+
 export class ProxyClient {
   readonly cache = new QueryClient({
     defaultOptions: {
@@ -191,15 +198,28 @@ export class ProxyClient {
     return page
   }
 
-  async uploadImages(session: Session, images: readonly string[], signal: AbortSignal) {
+  async uploadImages(
+    session: Session,
+    images: readonly string[],
+    signal: AbortSignal,
+    onProgress?: (progress: ImageUploadProgress) => void,
+  ) {
     const path =
       (session.projectId
         ? "/projects/" + encodeURIComponent(session.projectId)
         : sessionPath(session.id)) + "/images"
     const ids: string[] = []
+    // The proxy counts ASCII data URL bytes. Only validated offsets count,
+    // including when a rejected chunk is split into smaller requests.
+    const totalBytes = images.reduce((sum, image) => sum + image.length, 0)
+    let uploadedBytes = 0
+    const report = () =>
+      onProgress?.({ image: ids.length + 1, count: images.length, uploadedBytes, totalBytes })
     let size = 384 * 1024
     const small = 64 * 1024
     for (const image of images) {
+      signal.throwIfAborted()
+      report()
       let imageId: string | undefined
       for (let offset = 0; offset < image.length;) {
         const data = image.slice(offset, offset + size)
@@ -228,6 +248,8 @@ export class ProxyClient {
           throw new Error("图片上传回执不匹配")
         imageId = chunk.imageId
         offset += data.length
+        uploadedBytes += data.length
+        report()
       }
       if (!imageId) throw new Error("图片为空")
       ids.push(imageId)

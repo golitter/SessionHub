@@ -1,4 +1,4 @@
-import { ApiError, failure } from "@/api/client"
+import { ApiError, failure, type ImageUploadProgress } from "@/api/client"
 import { readReply } from "@/api/stream"
 import type { Session, StopInput } from "@/api/types"
 import type { Repository } from "@/features/sessions/repository"
@@ -7,6 +7,7 @@ import type { Outbox } from "./outbox"
 
 export type LiveEvent =
   | { type: "start"; prompt: string; images?: readonly string[] }
+  | { type: "upload"; progress: ImageUploadProgress }
   | { type: "accepted" }
   | { type: "delta"; answer: string }
   | { type: "end" }
@@ -35,7 +36,9 @@ export async function sendMessage(
     let imageIds: string[] | undefined
     if (images?.length) {
       try {
-        imageIds = await repo.api.uploadImages(session, images, signal)
+        imageIds = await repo.api.uploadImages(session, images, signal, (progress) => {
+          if (!signal.aborted) live({ type: "upload", progress })
+        })
         signal.throwIfAborted()
       } catch (error) {
         return "图片上传失败，消息尚未发送。" + failure(error)

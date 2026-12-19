@@ -18,9 +18,62 @@ async function transfer(page, type) {
 }
 
 module.exports = function imageChat({ open, connect, stream, accepted, completed, reply, button }) {
+  test("image chat renders text before delayed pictures and shares a page across visible turns", async t => {
+    const page = await open(t, 375);
+    await connect(page, "codex");
+    const gate = Promise.withResolvers();
+    t.after(() => gate.resolve());
+    let images = 0;
+    await page.route("**/A/history*", async route => {
+      const params = new URL(route.request().url()).searchParams;
+      const media = params.get("images") === "only";
+      if (media) {
+        images++;
+        await gate.promise;
+      } else if (params.get("view") !== "messages") return route.abort();
+      return route.fulfill({ json: { sessionId: "A", turns: ["t2","t1"].map(id => ({
+        id, status: "completed", items: [
+          { type: "userMessage", content: [{ type: "image", ...(media && {url:screenshot}) }] },
+          reply(media ? "不能覆盖文字" : "文字 " + id),
+        ],
+      })) } });
+    });
+    await button(page,"刷新对话").click();
+    await page.getByText("文字 t2", {exact:true}).waitFor();
+    await page.getByText("图片加载中…").first().waitFor();
+    assert.equal(await page.locator("#log img[alt='图片 1']").count(), 0);
+    gate.resolve();
+    await page.locator("#log .image-strip img").nth(1).waitFor();
+    assert.equal(images, 1);
+    assert.equal(await page.getByText("不能覆盖文字").count(), 0);
+  });
+
+  test("image chat rejects a picture belonging to a different request in the same turn", async t => {
+    const page = await open(t);
+    await connect(page, "dsh");
+    let requests = 0;
+    await page.route("**/A/history*", route => {
+      const media = new URL(route.request().url()).searchParams.get("images") === "only";
+      const requestId = media && ++requests === 1 ? "other" : "active";
+      return route.fulfill({ json: { sessionId: "A", turns: [{ id: "t", status: "completed", items: [
+        { type:"userMessage", requestId, content:[{type:"image", ...(media && { url:screenshot })}] },
+        reply("保留文字"),
+      ] }] } });
+    });
+    await button(page, "刷新对话").click();
+    await page.getByText("保留文字").waitFor();
+    await button(page, "重新加载图片").waitFor();
+    assert.equal(await page.locator("#log .image-strip").count(), 0);
+    await button(page, "重新加载图片").click();
+    await page.locator("#log .image-strip img").waitFor();
+    assert.equal(requests, 2);
+  });
+
   test("image chat on mobile sends pasted and dropped screenshots as handles and reopens native history", async t => {
     const page = await open(t, 320);
     const posts = [], uploads = [];
+    const upload = Promise.withResolvers();
+    t.after(() => upload.resolve());
     const delivery = Promise.withResolvers();
     t.after(() => delivery.resolve());
     await connect(page, "codex", async route => {
@@ -30,7 +83,8 @@ module.exports = function imageChat({ open, connect, stream, accepted, completed
         accepted, { method: "item/completed", params: { threadId: "A", item: reply("已看图") } }, completed,
       ]);
     });
-    await page.route("**/sessions/A/images", route => {
+    await page.route("**/sessions/A/images", async route => {
+      await upload.promise;
       const part = route.request().postDataJSON();
       uploads.push(part);
       return route.fulfill({ json: { imageId, offset: part.offset + part.data.length } });
@@ -50,6 +104,10 @@ module.exports = function imageChat({ open, connect, stream, accepted, completed
     await page.locator("#message").fill("看看截图");
     await button(page, "发送消息").click();
     await page.locator("#log .image-strip img").waitFor();
+    await page.getByRole("progressbar", {name:"图片上传总进度"}).waitFor();
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), 320);
+    upload.resolve();
+    await page.getByText("图片上传完成，正在提交…", {exact:true}).waitFor();
     delivery.resolve();
     await page.getByText("已看图", { exact: true }).waitFor();
     assert.deepEqual(uploads, [{ offset: 0, data: screenshot }]);
