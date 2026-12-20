@@ -62,6 +62,12 @@ DSH 的[历史首页](../../local-proxy/internal/dsh/history.go)能补充上次�
 
 [Codex](../../local-proxy/internal/codex/activity.go)按原生轮次和工具项标识生成稳定 ID。[DSH](../../local-proxy/internal/dsh/activity_poll.go)先核对提交回执，再按日志序号读取增量。游标有缺口或跨轮时重新核对，多条用户请求共用一轮时省略无法归属的实时进度。[HTTP 层](../../local-proxy/internal/httpapi/activity.go)精简已开启进度的 Codex 事件，防止完整工具输出随终态重复传输。
 
+## 长任务断线恢复
+
+[本机代理](../../local-proxy/internal/httpapi/recovery.go)将助手执行与 HTTP 写入分开。收到原生确认前，断线会取消调用。确认后，代理按会话保留开始时间和写入限制，原生执行可以继续。只有原 HTTP 请求写入事件、发送心跳并向网页提供停止权限。审批还受原连接的取消信号约束。
+
+[前端计时器](../../web/src/features/chat/sendDeadline.ts)在收到匹配的确认后改为检测心跳。前台连续 60 秒未收到本轮心跳就转入历史核对。页面在后台超时，回到前台时会再等 20 秒，让缓冲的事件到达。[工作区](../../web/src/stores/workspace.ts)通过精简历史首页的 `runningForMs` 恢复耗时，前台约每 3 秒核对一次。恢复依赖代理内存和原生历史，无需持久化草稿、图片或控制令牌。
+
 ## 审批归属与撤销
 
 [网页](../../web/src/api/approval.ts)只在当前直发流收到匹配的发送确认后展示[审批卡片](../../web/src/features/chat/ApprovalCard.tsx)。[本机代理](../../local-proxy/internal/httpapi/approval.go)在内存里为每个请求生成一次性令牌。[统一后端](../../server/internal/gateway/route.go)沿用会话路由转发决定。超时或撤销后，迟到的决定不能应用到下一张卡片。
