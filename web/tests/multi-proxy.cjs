@@ -155,7 +155,7 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
   const { assistants, projects, approvals, activity, proxies: sources } = await (await request("projects")).json();
   assert.equal(approvals, true);
   assert.equal(activity, true);
-  assert.ok(sources.every((p) => p.activity));
+  assert.ok(sources.every((p) => p.activity && p.recovery));
   assert.ok(sources.every((p) => p.approvals));
   assert.equal(projects.length, 1);
   assert.equal(assistants?.length, 3);
@@ -307,7 +307,7 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
         page.waitForRequest(url + "/api/v1/" + route),
         submit(p, "first " + n),
       ]);
-      assert.deepEqual(creation.postDataJSON(), { text: "first " + n, approvals: true, activity: true });
+      assert.deepEqual(creation.postDataJSON(), { text: "first " + n, approvals: true, activity: true, recovery: true });
       const expected = p.agent === "codex" ? "运行 git" : "运行 go";
       const record = page.locator("[data-activity]");
       if (n === 1) {
@@ -431,6 +431,23 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
       }
       assert.equal(fs.readFileSync(local(p, "approvals"), "utf8"), "fresh3 accept\nfresh3 decline\n");
     }
+    // Reload closes the actual gateway response. The native fixture can
+    // only persist its reply if its original worker survives disconnection.
+    await input.fill("recover");
+    await button("发送消息").click();
+    await page.getByText("已接受", { exact: true }).waitFor();
+    await page.reload();
+    const recovering = page.getByText("原任务运行中，正在同步记录", { exact: true });
+    await recovering.waitFor();
+    assert.equal(await input.inputValue(), "");
+    await input.fill("next message");
+    assert.ok(await button("发送消息").isDisabled());
+    assert.equal(await button("停止生成").count(), 0);
+    fs.writeFileSync(local(p, "release"), "");
+    await page.getByText(p.tokenEnv + " replied to recover", { exact: true }).waitFor();
+    await recovering.waitFor({ state: "hidden" });
+    assert.equal(await input.inputValue(), "next message");
+    assert.equal(saved(p).fresh3.rows.filter(([text]) => text === "recover").length, 1);
   }
   assert.deepEqual(errors, []);
   await page.close();

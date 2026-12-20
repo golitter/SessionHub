@@ -12,6 +12,7 @@ export type Agent = "codex" | "dsh"
 export type Cursor = string | null | undefined
 
 export interface ProxyStatus {
+  recovery?: boolean
   activity?: boolean
   approvals?: boolean
   proxyId: string
@@ -72,6 +73,7 @@ export interface SessionPage {
 }
 
 export interface ProjectPage {
+  recovery?: boolean
   activity?: boolean
   approvals?: boolean
   projects: Project[]
@@ -116,6 +118,7 @@ export interface Turn {
 }
 
 export interface HistoryPage extends RecordedModel {
+  runningForMs?: number
   sessionId: string
   turns: Turn[]
   nextCursor?: Cursor

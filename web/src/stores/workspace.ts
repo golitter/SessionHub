@@ -10,6 +10,7 @@ import type {
   StopInput,
 } from "@/api/types"
 import { createLogin, type LockReason } from "@/features/auth/login"
+import { sendDeadline } from "@/features/chat/sendDeadline"
 import { enqueue, sendMessage, type LiveEvent } from "@/features/chat/delivery"
 import { Outbox } from "@/features/chat/outbox"
 import { running } from "@/features/chat/timeline"
@@ -21,6 +22,7 @@ import {
   projectKey,
   rememberSession,
   statusFor,
+  supportsFeature,
   type Listing,
 } from "@/features/sessions/catalog"
 import { Repository } from "@/features/sessions/repository"
@@ -37,6 +39,7 @@ interface View {
   listing: boolean
   reading: boolean
   history: "loading" | "failed" | "ready"
+  recoveredAt?: number
   acceptedAt?: number
   sending?: "send" | "queue"
   approval?: { request: ApprovalRequest; status?: string }
@@ -102,7 +105,7 @@ export class Workspace {
     interval: () => {
       const { current } = this.view
       if (!current || current.projectId) return 24000
-      return running(current, this.repo.timeline(current)) ? 3000 : 8000
+      return this.view.recoveredAt != null || running(current, this.repo.timeline(current)) ? 3000 : 8000
     },
     refresh: (signal, immediate) => this.refreshVisible(signal, immediate),
     status: (status) => this.set({ status }),
@@ -223,7 +226,12 @@ export class Workspace {
     this.readTask = undefined
     this.cachedReadError = undefined
     if (this.view.connected && !missing && remember) rememberSession(current)
-    const selection = { current, missing, status: this.view.connected ? "已连接" : "未连接" }
+    const selection = {
+      current,
+      recoveredAt: undefined,
+      missing,
+      status: this.view.connected ? "已连接" : "未连接",
+    }
     if (this.view.connected && current && !current.projectId && !(missing && current.proxyId))
       return void this.readHistory(current, "initial", selection)
     this.set({ ...selection, reading: false, history: "ready", notice: "" })
@@ -326,7 +334,18 @@ export class Workspace {
       }
     }
     if (due) await refresh()
-    if (current && !current.projectId && !this.view.missing && this.view.history === "ready") {
+    if (
+      current &&
+      !current.projectId &&
+      !this.view.missing &&
+      this.view.history === "failed" &&
+      (immediate ||
+        current.runStatus === "running" ||
+        supportsFeature(this.repo.listing, current, "recovery"))
+    ) {
+      await this.refreshHistory(current, signal, "initial")
+      this.set({ history: "ready", notice: "" })
+    } else if (current && !current.projectId && !this.view.missing && this.view.history === "ready") {
       const changed = await this.refreshHistory(current, signal, "sync")
       if (changed && !due) await refresh()
       // A compact poll and a cached list may both lack the new turn's
@@ -359,13 +378,21 @@ export class Workspace {
   }
 
   private async refreshHistory(session: Session, signal: AbortSignal, mode: ReadMode | "sync") {
-    const { received, changed, selection } = await this.repo.history(
+    const { received, changed, selection, recoveredAt } = await this.repo.history(
       session,
       signal,
       mode,
       this.outbox.receipt(session.id),
     )
     signal.throwIfAborted()
+    if (
+      mode !== "older" &&
+      session.id === this.view.current?.id &&
+      (recoveredAt == null || this.view.recoveredAt == null
+        ? recoveredAt !== this.view.recoveredAt
+        : Math.abs(recoveredAt - this.view.recoveredAt) > 3000)
+    )
+      this.set({ recoveredAt })
     if (selection) this.applyModel(session, selection)
     const notice = this.outbox.reconcile(session, received)
     // Queue and foreground reads can recover a failed cached return. Don't
@@ -539,6 +566,7 @@ export class Workspace {
       history !== "ready" ||
       this.sendTask ||
       this.readTask ||
+      this.view.recoveredAt != null ||
       this.outbox.pending(current.id)
     )
       return
@@ -554,13 +582,9 @@ export class Workspace {
     this.sendTask = task
     this.cachedReadError = undefined
     this.set({ sending: live ? "send" : "queue", listing: false, notice: "" })
-    const timer = setTimeout(
-      () => {
-        task.abort(new DOMException("等待回复超时，请刷新对话核对发送结果", "TimeoutError"))
-      },
-      live ? 330000 : 30000,
-    )
+    const deadline = sendDeadline(task, !!live)
     const delivery = {
+      heartbeat: deadline.heartbeat,
       approval: (request?: ApprovalRequest) => {
         if (this.sendTask === task && !task.signal.aborted)
           this.set({ approval: request ? { request } : undefined })
@@ -596,14 +620,14 @@ export class Workspace {
     } catch (error) {
       if (this.sendTask === task) this.set({ notice: failure(error) })
     } finally {
-      clearTimeout(timer)
+      deadline.close()
       if (this.sendTask === task) {
         this.sendTask = undefined
         this.set({ sending: undefined, acceptedAt: undefined, stop: undefined, approval: undefined })
         this.scheduleQueue()
         // Only native history can attest to output files. Bring the next
         // cancellable compact poll forward once after a successful stream.
-        this.sync.schedule(wroteReply ? 500 : undefined)
+        this.sync.schedule(wroteReply || deadline.confirmed ? 500 : undefined)
       }
     }
   }

@@ -717,14 +717,14 @@ test("Codex reports only native model and effort, with no switches or send overr
   await page.locator("#message").press("Enter");
   await page.getByText("原生设置", { exact: true }).waitFor();
   assert.match(await toolbar.innerText(), /new-native-model[^]*High/);
-  assert.deepEqual(posts, [{ text: "继续", approvals: true, activity: true }]);
+  assert.deepEqual(posts, [{ text: "继续", approvals: true, activity: true, recovery: true }]);
 });
 
 test("new Codex session displays confirmed model only, missing effort never guesses a default", async t => {
   const page = await open(t);
   await connect(page, "codex");
   await page.route("**/api/v1/projects/independent/sessions", route => {
-    assert.deepEqual(route.request().postDataJSON(), { text: "hi", approvals: true, activity: true });
+    assert.deepEqual(route.request().postDataJSON(), { text: "hi", approvals: true, activity: true, recovery: true });
     return stream(route, [
       { type: "session.created", sessionId: "fresh", cwd: independentCwd, independent: true, model: "configured-model" },
       { type: "turn.accepted", sessionId: "fresh", model: "configured-model" },
@@ -2279,7 +2279,7 @@ test("Codex renders the final message once and reports an interrupted stream", a
   await input.press("Enter");
   await page.getByText("实际回复", { exact: true }).waitFor();
   assert.equal((await page.getByRole("log").innerText()).match(/实际/g).length, 1);
-  assert.deepEqual(sent, [{ text: "新提问", approvals: true, activity: true }]);
+  assert.deepEqual(sent, [{ text: "新提问", approvals: true, activity: true, recovery: true }]);
   await input.fill("第二次提问");
   await button(page, "发送消息").click();
   await page.getByRole("alert").filter({ hasText: "中断" }).waitFor();
@@ -3932,4 +3932,5 @@ require("./image-chat.cjs")({ open, connect, stream, accepted, completed, reply,
 require("./stop-chat.cjs")({ open, connect, button });
 require("./sidebar-status.cjs")({ open, connect, topic, button });
 require("./activity-chat.cjs")({ open, connect, button });
+require("./recovery-chat.cjs")({ open, connect, button });
 require("./approval-chat.cjs")({ open, connect, button });

@@ -4,6 +4,7 @@ import { activitySummary } from "./activity"
 import type { Activity, ApprovalRequest, ReplyEvent, Session } from "./types"
 
 interface Observer {
+  heartbeat?(): void
   activity?(value: Activity): void
   approval?(request?: ApprovalRequest): void
   created(event: ReplyEvent): Session
@@ -44,6 +45,10 @@ export async function readReply(
       for (const line of lines) {
         if (!line.trim() || terminal) continue
         const event: ReplyEvent = JSON.parse(line)
+        if (event.type === "turn.heartbeat") {
+          if (approvals.owns(event, session)) observer.heartbeat?.()
+          continue
+        }
         if (event.type === "turn.activity") {
           if (approvals.owns(event, session)) {
             const summary = activitySummary(event.activity)
@@ -79,6 +84,7 @@ export async function readReply(
         if (event.type === "turn.accepted") {
           approvals.accept(event, session, submitted)
           observer.accepted(event)
+          if (approvals.owns(event, session)) observer.heartbeat?.()
         }
         if (event.type === "approval.requested" || event.type === "approval.resolved") {
           approvals.receive(event, session)

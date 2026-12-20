@@ -15,6 +15,7 @@ export type LiveEvent =
   | { type: "end" }
 
 interface Delivery {
+  heartbeat?: () => void
   approval?: (request?: ApprovalRequest) => void
   allowStop?: (id: string, data: StopInput) => void
   session: Session
@@ -27,7 +28,7 @@ interface Delivery {
 // Submit once. A created native ID is authoritative even if the first turn
 // fails later. Switch the retry target before reading any subsequent events.
 export async function sendMessage(
-  { session, text, outbox, repo, signal, allowStop, approval }: Delivery,
+  { session, text, outbox, repo, signal, allowStop, approval, heartbeat }: Delivery,
   live: (event: LiveEvent) => void,
   select: (current: Session) => void,
 ): Promise<string> {
@@ -48,6 +49,7 @@ export async function sendMessage(
         return "图片上传失败，消息尚未发送。" + failure(error)
       }
     }
+    const recovery = supportsFeature(repo.listing, session, "recovery")
     const progress = supportsFeature(repo.listing, session, "activity")
     const enabled = approval && supportsApprovals(repo.listing, session)
     const response = await repo.api.send(
@@ -55,6 +57,7 @@ export async function sendMessage(
       {
         ...data,
         ...(imageIds && { imageIds }),
+        ...(recovery && { recovery: true }),
         ...(progress && { activity: true }),
         ...(enabled && { approvals: true }),
       },
@@ -65,6 +68,7 @@ export async function sendMessage(
       response,
       session,
       {
+        heartbeat: recovery ? heartbeat : undefined,
         activity(value) {
           if (!progress || signal.aborted) return
           activities = addActivity(activities, value)

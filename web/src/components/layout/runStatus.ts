@@ -23,6 +23,7 @@ interface View {
   missing: boolean
   listError: string
   sending?: "send" | "queue"
+  recoveredAt?: number
   acceptedAt?: number
   stop?: { pending: boolean }
   approval?: { status?: string }
@@ -53,6 +54,7 @@ export function rowStatus(
   const history = selected && view.history === "ready"
   const local = history ? timeline.local.at(-1)?.turn : undefined
   if (!local && (native === "approval" || native === "waiting")) return native
+  if (selected && view.recoveredAt != null) return "running"
   if (queued) {
     if (queued.until <= Date.now() || queued.uncertain) return "unconfirmed"
     return queued.started ? "running" : "queued"

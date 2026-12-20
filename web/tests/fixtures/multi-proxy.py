@@ -4,6 +4,7 @@
 import json
 import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -91,6 +92,9 @@ def codex():
             for n, row in enumerate(sessions[sid]["rows"]):
                 if isinstance(row[1], list):
                     turns[n]["items"][0]["content"].extend(row[1])
+                if row[0] == "recover" and not (home / "continued").exists():
+                    turns[n].update(status="inProgress")
+                    turns[n]["items"].pop()
                 if row[0] == "stop here":
                     turns[n].update(status="interrupted", completedAt=100)
                     turns[n]["items"].pop()
@@ -127,6 +131,14 @@ def codex():
                 emit(method="turn/completed", params={"threadId": sid, "turn": {"id": answer["id"], "status": "interrupted"}})
                 continue
             emit(id=rid, result={"turn": {"id": answer["id"], "status": "inProgress"}})
+            if text == "recover":
+                for _ in range(400):
+                    if (home / "release").exists():
+                        break
+                    time.sleep(.05)
+                else:
+                    raise RuntimeError("test did not release the turn")
+                (home / "continued").touch()
             if text == "disconnect":
                 # Wait for the proxy to close stdio after accepting the prompt.
                 sys.stdin.readline()
@@ -163,6 +175,8 @@ def records(rows):
     for n, (text, rid) in enumerate(rows, 1):
         event("turn/start", turn=n)
         event("user/message", source={"kind": "user", "rpcId": rid}, content=blocks(text))
+        if text == "recover" and not (home / "continued").exists():
+            continue
         if text == "first 1":
             event("tool/call", callId="step", name="bash", arguments=json.dumps({"command": "go test PRIVATE"}))
             event("tool/result", message={"toolCallId": "step", "isError": False})
@@ -196,6 +210,11 @@ def dsh(method, p):
         save(sessions)
         return {"accepted": True}
     if method == "session/wait":
+        if sessions[sid]["rows"][-1][0] == "recover":
+            if not (home / "release").exists():
+                time.sleep(.1)
+                return {"reason": "timeout", "state": {"cursor": len(records(sessions[sid]["rows"]))}}
+            (home / "continued").touch()
         return {"reason": "idle"}
     raise ValueError(method)
 

@@ -124,6 +124,7 @@ export class Repository {
     const previous = this.timeline(session)
     const cursor = mode === "older" ? previous.nextCursor : undefined
     const sync = mode === "sync"
+    let recoveredAt: number | undefined
     let received: Turn[] = []
     let changed = false
     let selection: RecordedModel | undefined
@@ -176,6 +177,8 @@ export class Repository {
         return page
       }
       const page = await read(cursor, limit)
+      const ms = page.runningForMs
+      if (typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0) recoveredAt = Date.now() - ms
       if (session.agent === "dsh" && !cursor && page.model) selection = page
       // A cached chat may still be waiting for native writeback when we
       // switch back to it. Reconcile it just like a manual refresh.
@@ -199,7 +202,7 @@ export class Repository {
         cursor ? previous : undefined,
       )
     })
-    return { received, changed, selection }
+    return { received, changed, selection, recoveredAt }
   }
 
   updateSession(session: Session, created = false) {

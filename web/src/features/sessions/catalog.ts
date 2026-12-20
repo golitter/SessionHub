@@ -1,6 +1,7 @@
 import type { Agent, Project, ProjectPage, ProxyStatus, Session, SessionPage, Source } from "@/api/types"
 
 export interface Listing extends SessionPage {
+  recovery?: boolean
   activity?: boolean
   approvals?: boolean
   projects: Project[]
@@ -180,6 +181,7 @@ export async function restoreSession(
 export function withProjects(page: SessionPage, config: ProjectPage) {
   const proxies = page.proxies?.map((proxy) => ({
     ...proxy,
+    recovery: statusFor(proxy, config.proxies)?.recovery === true,
     activity: statusFor(proxy, config.proxies)?.activity === true,
     approvals: statusFor(proxy, config.proxies)?.approvals === true,
     projectError: statusFor(proxy, config.proxies)?.error,
@@ -190,6 +192,7 @@ export function withProjects(page: SessionPage, config: ProjectPage) {
     proxies,
     projects,
     assistants,
+    recovery: config.recovery === true,
     activity: config.activity === true,
     approvals: config.approvals === true,
   }
@@ -200,7 +203,11 @@ export function supportsApprovals(list: Listing, session: Session) {
   return supportsFeature(list, session, "approvals")
 }
 
-export function supportsFeature(list: Listing, session: Session, key: "activity" | "approvals") {
+export function supportsFeature(
+  list: Listing,
+  session: Session,
+  key: "activity" | "approvals" | "recovery",
+) {
   if (!list[key]) return false
   if (!session.proxyId) return !list.proxies
   const source = statusFor(session, list.proxies)

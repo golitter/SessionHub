@@ -2,6 +2,7 @@ import { useStore } from "zustand"
 import { useNavigate } from "react-router"
 import { ArrowRight, ArrowUp, Square } from "lucide-react"
 import type { RefObject } from "react"
+import { Elapsed } from "./ActivityLog"
 import { AgentLogo } from "@/components/AgentLogo"
 import { Button } from "@/components/ui/button"
 import { useListing, useView, useWorkspace } from "@/app/context"
@@ -31,7 +32,9 @@ export function Composer({ input, submit }: Props) {
   const workspace = useWorkspace()
   const { proxies } = useListing()
   const navigate = useNavigate()
-  const { current, connected, notice, missing, sending, reading, history, stop } = useView((s) => s)
+  const { current, connected, notice, missing, sending, reading, history, stop, recoveredAt } = useView(
+    (s) => s,
+  )
   const canStop = stop && connected && sending === "send" && current?.id === stop.id
   const source = current && statusFor(current, proxies)
   const listFailure = current?.projectId && !current.fromHistory ? source?.projectError : source?.error
@@ -51,9 +54,16 @@ export function Composer({ input, submit }: Props) {
   })
   const hasContent = !!text.trim() || images.length > 0
   const blockedDraft = hasContent && !missing && restriction
-  const uncertain = !sending && !missing && draft?.uncertain
+  const uncertain = recoveredAt == null && !sending && !missing && draft?.uncertain
   const canSend =
-    !disabled && !pending && !missing && !reading && !uncertain && !attachments.busy && hasContent
+    !disabled &&
+    recoveredAt == null &&
+    !pending &&
+    !missing &&
+    !reading &&
+    !uncertain &&
+    !attachments.busy &&
+    hasContent
   const session = current?.projectId ? undefined : current
   const codex = session?.agent === "codex"
   const model = session?.model || (codex ? "模型未知" : "")
@@ -62,7 +72,13 @@ export function Composer({ input, submit }: Props) {
 
   return (
     <footer className="column">
-      {(notice || uncertain || blockedDraft) && (
+      {recoveredAt != null && !missing && (
+        <div className="thinking flex flex-wrap items-center gap-2" role="status">
+          <span>原任务运行中，正在同步记录</span>
+          <Elapsed start={recoveredAt} />
+        </div>
+      )}
+      {((notice && recoveredAt == null) || uncertain || blockedDraft) && (
         <div id="notice" role="alert">
           <div className="min-w-0 max-h-[15dvh] overflow-auto">
             {notice}

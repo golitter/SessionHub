@@ -6,7 +6,7 @@ const icons = { file: FileText, search: Search, command: Terminal, tool: Wrench 
 const labels = { running: "执行中", completed: "完成", failed: "失败", stopped: "已停止" }
 
 export function Elapsed({ start }: { start: number }) {
-  const [seconds, setSeconds] = useState(0)
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.floor((Date.now() - start) / 1000)))
   useEffect(() => {
     const timer = setInterval(
       () => setSeconds(Math.max(0, Math.floor((Date.now() - start) / 1000))),
