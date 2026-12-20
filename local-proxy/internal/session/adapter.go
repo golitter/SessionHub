@@ -98,13 +98,15 @@ func Send(ctx context.Context, adapter Adapter, id, text string, requestID *stri
 }
 
 type PageOptions struct {
-	OmitImages   bool   `json:"-"`
-	Limit        int    `json:"limit,omitempty"`
-	Cursor       string `json:"cursor,omitempty"`
-	IncludeModel bool   `json:"-"`
+	IncludeActivity bool   `json:"-"`
+	OmitImages      bool   `json:"-"`
+	Limit           int    `json:"limit,omitempty"`
+	Cursor          string `json:"cursor,omitempty"`
+	IncludeModel    bool   `json:"-"`
 }
 
 type Session struct {
+	RunStatus         string `json:"runStatus,omitempty"`
 	ID                string `json:"id"`
 	Agent             string `json:"agent"`
 	Title             string `json:"title"`
@@ -138,6 +140,7 @@ type HistoryPage struct {
 }
 
 type Event struct {
+	Activity      *Activity `json:"activity,omitempty"`
 	Approval      *Approval `json:"approval,omitempty"`
 	ApprovalToken string    `json:"approvalToken,omitempty"`
 	// Stop is bound to the native turn on this operation's own connection.

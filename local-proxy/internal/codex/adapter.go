@@ -39,7 +39,8 @@ type thread struct {
 	ReasoningEffort string `json:"reasoningEffort"`
 	UpdatedAt       int64  `json:"updatedAt"`
 	Status          struct {
-		Type string `json:"type"`
+		Type        string   `json:"type"`
+		ActiveFlags []string `json:"activeFlags"`
 	} `json:"status"`
 }
 
@@ -108,7 +109,7 @@ func (a Adapter) ListSessions(ctx context.Context, cwd string, page session.Page
 		sessions = append(sessions, session.Session{
 			ID: item.ID, Agent: "codex", Title: title, Cwd: item.Cwd,
 			ModelProvider: item.ModelProvider, UpdatedAt: item.UpdatedAt,
-			Model: item.Model, ReasoningEffort: item.ReasoningEffort,
+			Model: item.Model, ReasoningEffort: item.ReasoningEffort, RunStatus: item.runStatus(),
 		})
 	}
 	return session.SessionPage{Sessions: sessions, NextCursor: result.NextCursor}, nil
@@ -149,6 +150,14 @@ func (connection *client) readHistory(ctx context.Context, sessionID string, pag
 		size := 0
 		for _, raw := range result.Data {
 			size += len(raw)
+		}
+		// Avoid decoding tool items on oversized pages that will be
+		// discarded. Count the summaries too before keeping this cursor.
+		if page.IncludeActivity && (size <= budget || len(result.Data) == 1) {
+			for index, raw := range result.Data {
+				result.Data[index] = withActivities(raw)
+				size += len(result.Data[index]) - len(raw)
+			}
 		}
 		if size <= budget || len(result.Data) <= 1 {
 			return session.HistoryPage{SessionID: sessionID, Turns: result.Data, NextCursor: result.NextCursor}, nil
@@ -405,6 +414,14 @@ func (c *client) emitTurnEvent(ctx context.Context, msg message, sessionID, turn
 	if completed && event.Turn.Status == "interrupted" {
 		// The native interrupted event can precede the RPC reply.
 		stop.receive(message{ID: json.RawMessage(interruptID), Result: json.RawMessage("{}")})
+	}
+	if (msg.Method == "item/started" || msg.Method == "item/completed") && session.ActivityEnabled(ctx) &&
+		event.TurnID == turnID && (event.Turn.ID == "" || event.Turn.ID == turnID) {
+		if activity, ok := activityEvent(msg, sessionID, turnID); ok {
+			if err := emit(activity); err != nil {
+				return false, err
+			}
+		}
 	}
 	if err := emit(session.Event{Type: "codex.event", Method: msg.Method, Params: msg.Params, Terminal: completed}); err != nil {
 		return false, err

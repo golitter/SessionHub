@@ -25,7 +25,7 @@ func TestNativeApproval(t *testing.T) {
 	if exe == "" {
 		t.Skip("set SESSIONHUB_TEST_CODEX_SOCKET to the local Codex executable")
 	}
-	for _, mode := range []string{"decline", "accept", "patch", "stdio", "workspace", "permissions", "stop"} {
+	for _, mode := range []string{"decline", "accept", "patch", "stdio", "workspace", "permissions", "stop", "activity"} {
 		t.Run(mode, func(t *testing.T) { nativeApprovalTest(t, exe, mode) })
 	}
 }
@@ -77,7 +77,7 @@ data: {"type":"response.output_item.done","item":{"type":"function_call","name":
 				if !strings.Contains(output, `"scope":"turn"`) || !strings.Contains(output, ".git/fixture.txt") {
 					t.Errorf("wrong permission scope: %s", output)
 				}
-			} else if mode == "accept" {
+			} else if mode == "accept" || mode == "activity" {
 				if !strings.Contains(output, "fixture") {
 					t.Errorf("expected command output: %s", output)
 				}
@@ -120,6 +120,11 @@ exec env -i PATH="$PATH" HOME="$root" CODEX_HOME="$root/data" TMPDIR="$root/tmp"
 		}
 	}
 	var prompts int
+	var sessionID string
+	var live []session.Activity
+	if mode == "activity" {
+		ctx = session.WithActivity(ctx)
+	}
 	var stop func(context.Context) error
 	stopped := make(chan error, 1)
 	ctx = session.WithApprovalHandler(ctx, func(prompt context.Context, e session.Event, p session.Approval) string {
@@ -140,7 +145,13 @@ exec env -i PATH="$PATH" HOME="$root" CODEX_HOME="$root/data" TMPDIR="$root/tmp"
 		} else if p.Kind != "command" || !strings.Contains(p.Detail, "printf fixture") {
 			t.Errorf("missing command: %+v", p)
 		}
-		if mode == "accept" && p.Kind == "command" && p.Cwd == project && p.Reason == "test approval" && strings.Contains(p.Detail, "printf fixture") {
+		if mode == "activity" {
+			page, err := a.ListSessions(ctx, project, session.PageOptions{Limit: 10})
+			if err != nil || len(page.Sessions) != 1 || page.Sessions[0].RunStatus != "approval" {
+				t.Errorf("native waiting state: %+v %v", page, err)
+			}
+		}
+		if (mode == "accept" || mode == "activity") && p.Kind == "command" && p.Cwd == project && p.Reason == "test approval" && strings.Contains(p.Detail, "printf fixture") {
 			return "accept"
 		}
 		if mode == "stop" && stop != nil {
@@ -152,6 +163,14 @@ exec env -i PATH="$PATH" HOME="$root" CODEX_HOME="$root/data" TMPDIR="$root/tmp"
 	err := a.StartSession(ctx, project, "approval test", func(e session.Event) error {
 		if e.Type == "turn.accepted" {
 			stop = e.Stop
+			sessionID = e.SessionID
+		}
+		if e.Type == "turn.activity" {
+			if mode != "activity" || stop == nil || e.SessionID != sessionID || e.TurnID == "" || e.Activity == nil {
+				t.Errorf("unexpected activity %+v", e)
+			} else {
+				live = append(live, *e.Activity)
+			}
 		}
 		if strings.Contains(e.Method, "requestApproval") {
 			t.Error("raw request in event stream")
@@ -186,5 +205,13 @@ exec env -i PATH="$PATH" HOME="$root" CODEX_HOME="$root/data" TMPDIR="$root/tmp"
 	}
 	if err != nil || prompts != want || calls.Load() != 2 {
 		t.Fatalf("native approval: %v, %d prompts, %d model calls", err, prompts, calls.Load())
+	}
+	if mode == "activity" {
+		page, err := a.ReadSessionHistory(ctx, sessionID, session.PageOptions{Limit: 1, IncludeActivity: true})
+		var turn struct{ Activities []session.Activity }
+		if err != nil || len(page.Turns) != 1 || json.Unmarshal(page.Turns[0], &turn) != nil || len(turn.Activities) != 1 ||
+			len(live) != 2 || live[0].Status != "running" || live[1].Status != "completed" || live[0].ID != live[1].ID || live[0].ID != turn.Activities[0].ID || live[0].Label != "运行命令" {
+			t.Fatalf("live %+v history %+v: %v", live, turn.Activities, err)
+		}
 	}
 }
