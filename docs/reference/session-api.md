@@ -84,7 +84,7 @@
 | 历史项目“＋” | `GET /sessions` 中的 `sessions[].historyProjectId` | 代理重新查询未按目录筛选的原生列表，核对普通会话和当前目录。代理重启后应重新获取列表。 |
 | 配置项目“＋” | `GET /projects` 中的 `projects[].id` | 代理核对目录仍是启动时指定的目录。相同来源和路径同时存在配置和历史记录时，网页优先使用配置。 |
 
-使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，可传 `text`、[图片标识](#图片上传)和[审批开关](#工具审批)。不含图片时必须提供非空白文本。不传查询参数、路径、原会话 ID 或 `requestId`。
+使用 `Content-Type: application/json`，正文是大小不超过 1 MiB 的单个 JSON 对象，可传 `text`、[图片标识](#图片上传)、[进度开关](#运行状态与操作记录)和[审批开关](#工具审批)。不含图片时必须提供非空白文本。不传查询参数、路径、原会话 ID 或 `requestId`。
 
 ```json
 {"text":"检查项目结构"}
@@ -114,7 +114,7 @@
 | --- | --- |
 | `cwd` | 省略时不按目录筛选。相对路径按代理进程的工作目录解析，远程调用建议传代理电脑上的绝对路径。 |
 | `limit` | 省略或为空时默认 25。HTTP 层接受 1 至 2147483647 的十进制整数。列表按会话计数，历史按轮次计数。 |
-| `view` | 仅用于历史。省略时默认保留现有轮次结构。`view=messages` 返回轮次 ID、状态、结束时间、错误摘要、用户和助手文字及相关回执 ID，保留图片类型标记，省去工具输出及图片数据。其他非空值返回 `400`。 |
+| `view` | 仅用于历史。省略时默认保留现有轮次结构。`view=messages` 返回轮次 ID、状态、结束时间、错误摘要、用户和助手文字及相关回执 ID、可用的[操作摘要](#运行状态与操作记录)，保留图片类型标记，省去工具输出及图片数据。其他非空值返回 `400`。 |
 | `model` | 历史首页用 `view=messages&model=1` 可请求 DSH 补查模型信息。普通精简轮询不补查。 |
 | `images` | 历史接口传 `images=only` 时，保留轮次标识、用户消息顺序、回执和图片，省略文字正文、工具和助手消息。使用对应文字页的 `cursor` 和 `limit`，不能与 `view=messages` 同传。 |
 | `cursor` | 首页省略。翻页时保留原筛选条件，将同一接口上页的 `nextCursor` 原样作为查询参数值进行 URL 编码。返回 `null` 表示已到末页。列表和历史的游标不可混用。 |
@@ -216,7 +216,7 @@ GET /api/v1/sessions/session-a/history?limit=25&images=only
 
 ## 直接发送
 
-`POST /sessions/{id}/messages` 和下文的 `POST /sessions/{id}/queue` 均要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，支持 `text` 和 `requestId`。仅直接发送支持附加 `imageIds` 和[审批开关](#工具审批)，不含图片时 `text` 必须有非空白字符。以下直接发送请求会向原会话追加消息，可能消耗模型额度。
+`POST /sessions/{id}/messages` 和下文的 `POST /sessions/{id}/queue` 均要求 `Content-Type: application/json`。正文须为单个 JSON 对象，大小上限为 1 MiB，支持 `text` 和 `requestId`。仅直接发送支持附加 `imageIds` 、[进度开关](#运行状态与操作记录)和[审批开关](#工具审批)，不含图片时 `text` 必须有非空白字符。以下直接发送请求会向原会话追加消息，可能消耗模型额度。
 
 ```json
 {"text":"继续检查分页测试"}
@@ -251,6 +251,20 @@ Codex 的原生通知使用 `type=codex.event`，会话和轮次标识在 `param
 网页将 Codex 在 `turn.accepted` 事件中返回的 `turnId` 与同一会话历史中的轮次 `id` 对照，同时核对用户消息原文。匹配且状态为 `completed` 时清空仍未编辑的输入。只有正文相同、缺少轮次 ID 或仍缺少结束记录时，不能确认成功。明确收到 `turn/completed` 且状态为 `failed` 或 `interrupted` 后保留输入，允许手动重试。
 
 Codex 的 `turn/start` 可能在代理取得轮次 ID 前已经执行。此时 HTTP `502`、`504` 或新建会话后的 `turn.error` 都可能意味着结果未知。网页保留输入，等待用户核对。已收到 `session.created` 时，重试仍使用该事件返回的会话 ID。
+
+## 运行状态与操作记录
+
+列表项的可选字段 `runStatus` 表示最近一次查询时的状态。取值为 `running`、`approval`、`waiting`、`queued`、`failed`、`stopped` 或 `idle`。助手仅提供其中一部分，缺失表示未知。例如 Codex 的 `notLoaded` 不代表空闲。列表状态不能用于授权停止或审批。
+
+当 `GET /projects` 返回 `activity: true` 时，新建和直发可以传 `"activity": true`。统一入口还需核对目标来源的 `proxies[].activity`。默认关闭，排队不支持开启。开启后，Codex 通知精简为正文增量、完整助手消息及轮次结果。两种助手都可能在 `turn.accepted` 与终态之间发送以下事件。
+
+```json
+{"type":"turn.activity","sessionId":"session-a","requestId":"followup-001","activity":{"id":"dsh-tool-8","kind":"command","label":"运行 git","status":"completed","durationMs":234}}
+```
+
+- 示例为 DSH，Codex 用 `turnId` 代替 `requestId`。先核对会话和发送确认，再按本轮的 `activity.id` 更新同一项。工具完成不表示整轮完成。
+- `kind` 为 `command`、`file`、`search` 或 `tool`。`status` 为 `running`、`completed`、`failed` 或 `stopped`。`label` 是公开摘要，`durationMs` 可缺省。原始参数、工具输出和推理正文不属于操作摘要。
+- `view=messages` 可直接读取每轮的 `activities` 数组，最多最近 32 项。图片专用页不返回此字段。旧代理、重放或无法确认归属的操作可能没有实时事件。
 
 ## 工具审批
 

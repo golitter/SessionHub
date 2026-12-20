@@ -56,6 +56,12 @@ DSH 的[历史首页](../../local-proxy/internal/dsh/history.go)能补充上次�
 - [历史合并](../../web/src/features/chat/timeline.ts)按轮次 ID 去重，更新分页重叠区内的旧轮次。Codex 直发和排队都记住提交前的最新历史轮次。核对回执时，网页沿游标补齐新消息，必要时查到待核对的消息或提交前的位置。若该轮被撤回，后续核对改用仍能读到的最近一条更早记录。没有更早记录时继续查到回执或历史末尾。
 - Codex 暂缺结束记录时保留同轮已收全的回复，并同步后续轮次。对已排入历史的临时回复，每次同步最多额外读取一页 25 轮，只更新已显示的记录，保留原分页游标。未读到对应范围的检查不计入撤回判断。若两次核对间隔至少 8 秒且都确认该轮消失，才按撤回处理。明确的失败或中止会替换临时结果。DSH 重放当前轮时保留同轮中此前的问答，只有本次重放的回复显示“已完成”。
 
+## 会话状态和操作进度
+
+[侧栏状态](../../web/src/components/layout/runStatus.ts)优先使用本页的发送、停止和审批信号。后台行读取列表状态，不逐条请求历史。分页保留的旧行在刷新时清除过期状态。[操作记录](../../web/src/features/chat/ActivityLog.tsx)按本轮的操作 ID 合并开始和结束事件，计时只更新当前回复的计时组件。
+
+[Codex](../../local-proxy/internal/codex/activity.go)按原生轮次和工具项标识生成稳定 ID。[DSH](../../local-proxy/internal/dsh/activity_poll.go)先核对提交回执，再按日志序号读取增量。游标有缺口或跨轮时重新核对，多条用户请求共用一轮时省略无法归属的实时进度。[HTTP 层](../../local-proxy/internal/httpapi/activity.go)精简已开启进度的 Codex 事件，防止完整工具输出随终态重复传输。
+
 ## 审批归属与撤销
 
 [网页](../../web/src/api/approval.ts)只在当前直发流收到匹配的发送确认后展示[审批卡片](../../web/src/features/chat/ApprovalCard.tsx)。[本机代理](../../local-proxy/internal/httpapi/approval.go)在内存里为每个请求生成一次性令牌。[统一后端](../../server/internal/gateway/route.go)沿用会话路由转发决定。超时或撤销后，迟到的决定不能应用到下一张卡片。

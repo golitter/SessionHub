@@ -119,6 +119,18 @@ node web/tests/multi-proxy.cjs "$work/sessionhub-server" "$work/sessionhub"
 
 脚本还会上传一张超过 1 MiB 的图片，故意破坏第二段请求的 JSON。预期网关返回 400 和 `invalid_body`，浏览器沿用原图片标识，从第一段已确认的位置改用 64 KiB 分块。模拟助手收到的图片应与原图完全一致，刷新对话后应能重新显示。
 
+### 会话状态和操作记录回归
+
+在仓库根目录执行以下命令。原生用例需要本机安装 Codex 和 DSH，使用回环模型和临时会话。检查原生用例确实运行并通过。
+
+```sh
+SESSIONHUB_TEST_CODEX_SOCKET="$(command -v codex)" go test -race -count=1 -v ./local-proxy/internal/codex -run 'Activity|NativeApproval/activity'
+SESSIONHUB_TEST_DSH=dsh go test -race -count=1 -v ./local-proxy/internal/dsh -run Activity
+go test -race -count=1 ./local-proxy/internal/httpapi -run Activity
+```
+
+[侧栏用例](../../web/tests/sidebar-status.cjs)检查后台行随列表更新，不触发额外历史读取。[操作记录用例](../../web/tests/activity-chat.cjs)分别在窄屏和桌面宽度下发送消息，展开操作记录，确认同一操作从执行中变为完成，只留一条记录。多代理用例在两个助手上检查新建会话的进度事件，刷新后核对历史摘要，切换会话后旧操作不应出现。
+
 ### 工具审批回归
 
 在仓库根目录运行。原生测试分别需要本机 Codex（Unix 共享服务）和 DSH Web Host，使用临时目录和回环模型桩。
