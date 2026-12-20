@@ -2,6 +2,7 @@ package dsh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -17,6 +18,7 @@ type summary struct {
 	FormatStatus string      `json:"formatStatus"`
 	ParentID     string      `json:"parentSessionId"`
 	Blank        bool        `json:"blank"`
+	Running      *bool       `json:"running"`
 	Cwd          string      `json:"cwd"`
 	UpdatedAt    int64       `json:"updatedAt"`
 	Projections  projections `json:"projections"`
@@ -30,7 +32,14 @@ type projections struct {
 	Values  struct {
 		WorkingDirectory string `json:"workingDirectory"`
 		Title            string `json:"title"`
-		Permissions      struct {
+		Inbox            struct {
+			NextTurn []json.RawMessage `json:"next-turn"`
+			NextStep []json.RawMessage `json:"next-step"`
+		} `json:"inbox"`
+		UserQuestions struct {
+			Active []struct{ State string } `json:"active"`
+		} `json:"userQuestions"`
+		Permissions struct {
 			CurrentValue string `json:"currentValue"`
 		} `json:"permissions"`
 		ModelSelection struct {
@@ -41,6 +50,31 @@ type projections struct {
 			} `json:"lastUsed"`
 		} `json:"modelSelection"`
 	} `json:"values"`
+}
+
+func (a *Adapter) runStatus(s summary) string {
+	live := s.Projections.Kind == "sequenced"
+	values := s.Projections.Values
+	if s.Running != nil && *s.Running {
+		if _, pending := a.approving.Load(s.ID); pending {
+			return "approval"
+		}
+		if live {
+			for _, q := range values.UserQuestions.Active {
+				if q.State == "open" {
+					return "waiting"
+				}
+			}
+		}
+		return "running"
+	}
+	if live && len(values.Inbox.NextTurn)+len(values.Inbox.NextStep) != 0 {
+		return "queued"
+	}
+	if s.Running != nil {
+		return "idle"
+	}
+	return ""
 }
 
 // Cached projections have a different sequence space from live snapshots.
@@ -125,6 +159,7 @@ func (a *Adapter) ListSessions(ctx context.Context, cwd string, page session.Pag
 		used := values.ModelSelection.LastUsed
 		entry := session.Session{
 			ID: item.ID, Agent: "dsh", Cwd: current, Title: title,
+			RunStatus:         a.runStatus(item),
 			ReadOnly:          item.Origin == "subagent",
 			Blank:             item.Blank,
 			RequiresMigration: item.FormatStatus == "migration-required",

@@ -78,7 +78,7 @@ func (a *Adapter) send(ctx context.Context, id, text string, suppliedID *string,
 	var result turn
 	if suppliedID != nil {
 		requestID = *suppliedID
-		result, err = a.requestTurn(ctx, id, requestID, text)
+		result, err = a.requestTurn(ctx, id, requestID, text, false)
 	} else {
 		requestID, err = newID()
 	}
@@ -126,7 +126,7 @@ func (a *Adapter) runTurn(ctx context.Context, id, cwd, text, requestID string, 
 	}
 	if !replay {
 		var err error
-		result, err = a.waitForTurn(ctx, id, requestID, text, result.ID == "")
+		result, err = a.waitForTurn(ctx, id, requestID, text, result.ID == "", emit)
 		if err != nil {
 			return err
 		}
@@ -252,20 +252,49 @@ func (a *Adapter) workingDirectory(ctx context.Context, id string) (string, erro
 	return "", session.ErrNotFound
 }
 
-func (a *Adapter) waitForTurn(ctx context.Context, id, requestID, text string, submitted bool) (turn, error) {
+func (a *Adapter) waitForTurn(ctx context.Context, id, requestID, text string, submitted bool, emit func(session.Event) error) (turn, error) {
+	watch := submitted && emit != nil && session.ActivityEnabled(ctx)
+	var progress activityProgress
+	request := map[string]any{"sessionId": id, "timeoutMs": 10000, "maxMessages": 1}
+	if watch {
+		request["timeoutMs"] = 1000
+	}
 	for {
+		if watch && progress.cursor > 0 {
+			request["timeoutMs"] = 1000
+			request["afterSeq"] = progress.cursor
+		}
 		var result struct {
 			Reason string `json:"reason"`
 			State  struct {
+				Cursor  int64    `json:"cursor"`
 				Pending []string `json:"pendingInput"`
 			} `json:"state"`
 		}
-		if err := a.call(ctx, "session/wait", map[string]any{"sessionId": id, "timeoutMs": 10000, "maxMessages": 1}, &result); err != nil {
+		if err := a.call(ctx, "session/wait", request, &result); err != nil {
 			return turn{}, err
+		}
+		if watch && result.Reason == "timeout" && progress.advance(ctx, a, id, result.State.Cursor) {
+			if err := progress.publish(id, requestID, progress.tools.activities("inProgress"), emit); err != nil {
+				return turn{}, err
+			}
+			continue
 		}
 		// Wait reports the state of the whole session. Another request can
 		// already be running or waiting for input when this one finishes.
-		t, err := a.requestTurn(ctx, id, requestID, text)
+		t, err := a.requestTurn(ctx, id, requestID, text, watch)
+		if watch && err == nil {
+			progress.cursor, progress.tools = t.last, t.tools
+			if t.last == 0 {
+				// The request is still queued or attribution is ambiguous.
+				// Keep the normal cadence instead of rescanning history.
+				request["timeoutMs"] = 10000
+				delete(request, "afterSeq")
+			}
+			if err := progress.publish(id, requestID, t.tools.activities(t.Status), emit); err != nil {
+				return turn{}, err
+			}
+		}
 		if err != nil || t.finished() {
 			return t, err
 		}
@@ -294,15 +323,29 @@ func (a *Adapter) waitForTurn(ctx context.Context, id, requestID, text string, s
 
 // An idle Host or an old assistant message alone is not proof of delivery.
 // A replay may refer to a turn older than the most recently completed one.
-func (a *Adapter) requestTurn(ctx context.Context, id, requestID, text string) (turn, error) {
+func (a *Adapter) requestTurn(ctx context.Context, id, requestID, text string, includeActivity bool) (turn, error) {
 	var match turn
 	var mismatch bool
-	err := a.walkTurns(ctx, id, "", false, func(t turn) bool {
+	err := a.walkTurns(ctx, id, "", false, includeActivity, func(t turn) bool {
 		for i, it := range t.Items {
 			if it.Type == "userMessage" && it.RequestID == requestID {
 				match = t
 				match.Items = t.Items[i+1:]
 				mismatch = !matchesPrompt(ctx, it.Content, text)
+				if !includeActivity {
+					return false
+				}
+				// A multi-prompt turn cannot safely attribute its tools to
+				// one request. Only events after our own prompt are eligible.
+				for _, other := range t.Items {
+					if other.Type == "userMessage" && other.seq != it.seq {
+						match.tools, match.last = nil, 0
+						break
+					}
+				}
+				for len(match.tools) > 0 && match.tools[0].seq <= it.seq {
+					match.tools = match.tools[1:]
+				}
 				return false
 			}
 		}

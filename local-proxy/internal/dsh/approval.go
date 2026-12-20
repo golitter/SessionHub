@@ -17,7 +17,7 @@ func (a *Adapter) declineDetached(id, requestID, text string, images []session.I
 	ctx, cancel := context.WithTimeout(a.lifetime, 5*time.Minute)
 	defer cancel()
 	ctx = session.WithImages(session.WithApprovalHandler(ctx, nil), images)
-	_, _ = a.waitForTurn(ctx, id, requestID, text, true)
+	_, _ = a.waitForTurn(ctx, id, requestID, text, true, nil)
 }
 
 // The waterfall eventId is a delivery identifier, not the approval/asked
@@ -166,7 +166,12 @@ func (a *Adapter) decideApproval(ctx context.Context, ev remoteEvent, requestID,
 	}
 	info, ok := audit.describe(cwd)
 	owner := session.Event{SessionID: id, RequestID: requestID}
-	if !ok || session.AskApproval(ctx, owner, info) != "accept" {
+	if !ok {
+		return false, nil
+	}
+	a.approving.Store(id, true)
+	defer a.approving.Delete(id)
+	if session.AskApproval(ctx, owner, info) != "accept" {
 		return false, nil
 	}
 	// Never grant after a withdrawal, a new prompt, or any log change.

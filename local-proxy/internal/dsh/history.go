@@ -15,9 +15,11 @@ import (
 
 type record struct {
 	Event struct {
-		Seq  int64           `json:"seq"`
-		Type string          `json:"type"`
-		Data json.RawMessage `json:"data"`
+		Seq             int64           `json:"seq"`
+		Time            int64           `json:"time"`
+		SourceEventSeqs []int64         `json:"sourceEventSeqs"`
+		Type            string          `json:"type"`
+		Data            json.RawMessage `json:"data"`
 	} `json:"event"`
 }
 
@@ -51,6 +53,7 @@ func (m message) text() string {
 }
 
 type item struct {
+	seq       int64
 	Type      string  `json:"type"`
 	RequestID string  `json:"requestId,omitempty"`
 	Content   []block `json:"content,omitempty"`
@@ -63,6 +66,8 @@ type turn struct {
 	ErrorCode string `json:"errorCode,omitempty"`
 	Items     []item `json:"items"`
 	start     int64
+	last      int64
+	tools     toolLog
 }
 
 func (parents *subagentParents) historyAddress(id string) map[string]string {
@@ -81,7 +86,7 @@ func (parents *subagentParents) historyAddress(id string) map[string]string {
 
 // Walk newest first, retaining an unfinished turn across Host pages. DSH
 // pages count messages (including injected context), not conversation turns.
-func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInherited bool, visit func(turn) bool) error {
+func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInherited, includeActivity bool, visit func(turn) bool) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("%w: the session ID is required", session.ErrInvalid)
 	}
@@ -133,7 +138,16 @@ func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInher
 				return errors.New("DSH history did not move backwards")
 			}
 			before = e.Seq
+			if current.last == 0 {
+				current.last = e.Seq
+			}
 			switch e.Type {
+			case "tool/call", "tool/result":
+				if includeActivity && len(current.tools) < maxToolChanges {
+					if change, ok := parseToolChange(page.Records[i]); ok {
+						current.tools = append(current.tools, change)
+					}
+				}
 			case "session/end-seed":
 				// DSH copies the parent's history into a fork but does not
 				// count its request IDs as receipts in the new session.
@@ -181,7 +195,7 @@ func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInher
 				}
 				// System reminders, tool output and time context also use user/message.
 				if msg.Source.Kind == "user" {
-					current.Items = append(current.Items, item{Type: "userMessage", RequestID: msg.Source.RPCID, Content: msg.userContent()})
+					current.Items = append(current.Items, item{seq: e.Seq, Type: "userMessage", RequestID: msg.Source.RPCID, Content: msg.userContent()})
 				}
 			case "turn/start":
 				if len(current.Items) != 0 {
@@ -191,6 +205,7 @@ func (a *Adapter) walkTurns(ctx context.Context, id, cursor string, includeInher
 					if current.Status == "" {
 						current.Status = "inProgress"
 					}
+					slices.Reverse(current.tools)
 					if !visit(current) {
 						return nil
 					}
@@ -212,7 +227,7 @@ func (a *Adapter) ReadSessionHistory(ctx context.Context, id string, page sessio
 	var last int64
 	var encodeErr error
 	var budget imageBudget
-	err := a.walkTurns(ctx, id, page.Cursor, true, func(t turn) bool {
+	err := a.walkTurns(ctx, id, page.Cursor, true, page.IncludeActivity, func(t turn) bool {
 		if page.Limit > 0 && len(result.Turns) == page.Limit {
 			next := strconv.FormatInt(last, 10)
 			result.NextCursor = &next
@@ -221,7 +236,14 @@ func (a *Adapter) ReadSessionHistory(ctx context.Context, id string, page sessio
 		if !page.OmitImages {
 			a.resolveImages(ctx, id, t, &budget)
 		}
-		raw, err := json.Marshal(t)
+		var entry any = t
+		if page.IncludeActivity {
+			entry = struct {
+				turn
+				Activities []session.Activity `json:"activities"`
+			}{t, t.tools.activities(t.Status)}
+		}
+		raw, err := json.Marshal(entry)
 		if err != nil {
 			encodeErr = err
 			return false

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,8 @@ type Adapter struct {
 	exited   <-chan error
 	// Each successful session/list publishes an immutable child-to-parent map.
 	parents atomic.Pointer[subagentParents]
+	// session/list reports a blocked approval as running.
+	approving sync.Map
 }
 
 func (*Adapter) Agent() string { return "dsh" }
