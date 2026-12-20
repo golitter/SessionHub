@@ -99,6 +99,15 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	result, err := a.adapter.ListSessions(r.Context(), query.Get("cwd"), page)
 	if err == nil && a.workspaces != nil {
 		result.Sessions = a.workspaces.decorate(result.Sessions)
+		a.mu.Lock()
+		for i, row := range result.Sessions {
+			if a.approvals[row.ID] != nil {
+				result.Sessions[i].RunStatus = "approval"
+			} else if a.stops[row.ID] != nil && row.RunStatus != "waiting" && row.RunStatus != "approval" {
+				result.Sessions[i].RunStatus = "running"
+			}
+		}
+		a.mu.Unlock()
 		if query.Get("cwd") == "" {
 			a.outputs.observe(result.Sessions)
 		}
@@ -124,6 +133,7 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported history view")
 		return
 	}
+	page.IncludeActivity = view == "messages"
 	page.OmitImages = view == "messages"
 	page.IncludeModel = !images && page.Cursor == "" && (view == "" || query.Get("model") == "1")
 	result, err := a.adapter.ReadSessionHistory(r.Context(), sessionID, page)
@@ -145,6 +155,7 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 }
 
 type messageInput struct {
+	activity  bool
 	approvals bool
 	images    []session.Image
 	sessionID string
@@ -168,6 +179,7 @@ func (a *api) readMessage(w http.ResponseWriter, r *http.Request, kind string) *
 		return nil
 	}
 	var body struct {
+		Activity  bool            `json:"activity"`
 		Approvals bool            `json:"approvals"`
 		ImageIDs  []string        `json:"imageIds"`
 		Text      string          `json:"text"`
@@ -182,6 +194,10 @@ func (a *api) readMessage(w http.ResponseWriter, r *http.Request, kind string) *
 	var extra json.RawMessage
 	if err := decoder.Decode(&extra); err != io.EOF || (strings.TrimSpace(body.Text) == "" && len(body.ImageIDs) == 0) {
 		writeError(w, http.StatusBadRequest, "provide one JSON object with non-empty message text")
+		return nil
+	}
+	if kind == "queue" && body.Activity {
+		writeError(w, 400, "queued messages cannot stream activity")
 		return nil
 	}
 	if kind == "queue" && body.Approvals {
@@ -211,7 +227,7 @@ func (a *api) readMessage(w http.ResponseWriter, r *http.Request, kind string) *
 			body.Text = "请查看图片。"
 		}
 	}
-	return &messageInput{approvals: body.Approvals, images: images, sessionID: sessionID, text: body.Text, requestID: requestID}
+	return &messageInput{activity: body.Activity, approvals: body.Approvals, images: images, sessionID: sessionID, text: body.Text, requestID: requestID}
 }
 
 func (a *api) send(w http.ResponseWriter, r *http.Request) {
@@ -228,7 +244,7 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
 		return
 	}
-	err := a.streamTurn(w, r, id, input.approvals && reserved, func(ctx context.Context, emit func(session.Event) error) error {
+	err := a.streamTurn(w, r, id, input.approvals && reserved, input.activity && reserved, func(ctx context.Context, emit func(session.Event) error) error {
 		ctx = session.WithImages(ctx, input.images)
 		if !reserved {
 			return reader.ReplaySessionMessage(ctx, id, input.text, *requestID, emit)
@@ -244,7 +260,7 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 
 // Only pre-stream errors can still change the HTTP status. Once a native
 // session ID is known, failures belong to that session's event stream.
-func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, approvals bool, send func(context.Context, func(session.Event) error) error) error {
+func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, approvals, activity bool, send func(context.Context, func(session.Event) error) error) error {
 	var grant *stopGrant
 	defer func() { a.retireStop(sessionID, grant) }()
 	encoder := json.NewEncoder(w)
@@ -254,6 +270,12 @@ func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID strin
 	var owner approvalOwner
 	var writeErr error
 	emit := func(event session.Event) error {
+		if event.Type == "turn.activity" && (!activity || terminal || !owner.matches(event) || event.Activity == nil || !validActivity(*event.Activity)) {
+			return nil
+		}
+		if activity && event.Type == "codex.event" && !compactEvent(&event) {
+			return nil
+		}
 		if event.Terminal && grant != nil {
 			// Revoke immediately. Waiting for an in-flight interrupt must
 			// happen after the native event reader has returned.
@@ -302,6 +324,9 @@ func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID strin
 		return writeErr
 	}
 	ctx := r.Context()
+	if activity {
+		ctx = session.WithActivity(ctx)
+	}
 	if approvals {
 		ctx = session.WithApprovalHandler(ctx, func(promptCtx context.Context, event session.Event, info session.Approval) string {
 			if terminal || writeErr != nil || !owner.matches(event) {

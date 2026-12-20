@@ -11,6 +11,7 @@ import (
 // and delivery markers it uses, without resending tool output or images.
 // Leave the default native history representation intact for other clients.
 type messageTurn struct {
+	Activities  json.RawMessage `json:"activities,omitempty"`
 	ID          string          `json:"id"`
 	Status      string          `json:"status"`
 	CompletedAt json.RawMessage `json:"completedAt,omitempty"`
@@ -43,6 +44,7 @@ func messageView(page session.HistoryPage, images bool, outputs *outputListing) 
 		if err := json.Unmarshal(raw, &turn); err != nil {
 			return page, err
 		}
+		turn.Activities = compactActivities(turn.Activities, images)
 		rawItems := turn.Items
 		var files []outputFile
 		turn.Items = make([]json.RawMessage, 0)
