@@ -20,6 +20,7 @@ import (
 const responseWriteTimeout = 15 * time.Second
 
 type api struct {
+	running    map[string]time.Time
 	approvals  map[string]*pendingApproval
 	outputs    outputStore
 	images     imageStore
@@ -44,6 +45,7 @@ func NewHandlerWithMailLogin(adapter session.Adapter, token string, login *MailL
 // Wrap it with WithAuthentication before serving it on a local listener.
 func NewRoutes(adapter session.Adapter, projects ...Project) http.Handler {
 	api := &api{
+		running:   make(map[string]time.Time),
 		approvals: make(map[string]*pendingApproval),
 		adapter:   adapter, projects: append([]Project{}, projects...),
 		active: make(map[string]bool), offers: make(map[string]queueOffer),
@@ -103,7 +105,7 @@ func (a *api) list(w http.ResponseWriter, r *http.Request) {
 		for i, row := range result.Sessions {
 			if a.approvals[row.ID] != nil {
 				result.Sessions[i].RunStatus = "approval"
-			} else if a.stops[row.ID] != nil && row.RunStatus != "waiting" && row.RunStatus != "approval" {
+			} else if (a.stops[row.ID] != nil || !a.running[row.ID].IsZero()) && row.RunStatus != "waiting" && row.RunStatus != "approval" {
 				result.Sessions[i].RunStatus = "running"
 			}
 		}
@@ -136,6 +138,15 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 	page.IncludeActivity = view == "messages"
 	page.OmitImages = view == "messages"
 	page.IncludeModel = !images && page.Cursor == "" && (view == "" || query.Get("model") == "1")
+	// A native snapshot taken before writeback may return after cleanup.
+	// Keep the send lock in the UI until a read starts after completion.
+	track := view == "messages" && page.Cursor == ""
+	var start time.Time
+	if track {
+		a.mu.Lock()
+		start = a.running[sessionID]
+		a.mu.Unlock()
+	}
 	result, err := a.adapter.ReadSessionHistory(r.Context(), sessionID, page)
 	if errors.Is(err, session.ErrSubagentUnavailable) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{
@@ -150,11 +161,23 @@ func (a *api) history(w http.ResponseWriter, r *http.Request) {
 			defer outputs.close()
 		}
 		result, err = messageView(result, images, outputs)
+		if track && result.SessionID == sessionID {
+			a.mu.Lock()
+			if current := a.running[sessionID]; !current.IsZero() {
+				start = current
+			}
+			a.mu.Unlock()
+			if !start.IsZero() {
+				elapsed := time.Since(start).Milliseconds()
+				result.RunningForMS = &elapsed
+			}
+		}
 	}
 	writeResult(w, result, err)
 }
 
 type messageInput struct {
+	recovery  bool
 	activity  bool
 	approvals bool
 	images    []session.Image
@@ -179,6 +202,7 @@ func (a *api) readMessage(w http.ResponseWriter, r *http.Request, kind string) *
 		return nil
 	}
 	var body struct {
+		Recovery  bool            `json:"recovery"`
 		Activity  bool            `json:"activity"`
 		Approvals bool            `json:"approvals"`
 		ImageIDs  []string        `json:"imageIds"`
@@ -196,7 +220,7 @@ func (a *api) readMessage(w http.ResponseWriter, r *http.Request, kind string) *
 		writeError(w, http.StatusBadRequest, "provide one JSON object with non-empty message text")
 		return nil
 	}
-	if kind == "queue" && body.Activity {
+	if kind == "queue" && (body.Activity || body.Recovery) {
 		writeError(w, 400, "queued messages cannot stream activity")
 		return nil
 	}
@@ -227,7 +251,7 @@ func (a *api) readMessage(w http.ResponseWriter, r *http.Request, kind string) *
 			body.Text = "请查看图片。"
 		}
 	}
-	return &messageInput{activity: body.Activity, approvals: body.Approvals, images: images, sessionID: sessionID, text: body.Text, requestID: requestID}
+	return &messageInput{recovery: body.Recovery, activity: body.Activity, approvals: body.Approvals, images: images, sessionID: sessionID, text: body.Text, requestID: requestID}
 }
 
 func (a *api) send(w http.ResponseWriter, r *http.Request) {
@@ -244,7 +268,7 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "SessionHub is already sending a message to this session")
 		return
 	}
-	err := a.streamTurn(w, r, id, input.approvals && reserved, input.activity && reserved, func(ctx context.Context, emit func(session.Event) error) error {
+	err := a.streamTurn(w, r, id, input.approvals && reserved, input.activity && reserved, input.recovery && reserved, func(ctx context.Context, emit func(session.Event) error) error {
 		ctx = session.WithImages(ctx, input.images)
 		if !reserved {
 			return reader.ReplaySessionMessage(ctx, id, input.text, *requestID, emit)
@@ -260,7 +284,7 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) {
 
 // Only pre-stream errors can still change the HTTP status. Once a native
 // session ID is known, failures belong to that session's event stream.
-func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, approvals, activity bool, send func(context.Context, func(session.Event) error) error) error {
+func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID string, approvals, activity, recovery bool, send turnSender) error {
 	var grant *stopGrant
 	defer func() { a.retireStop(sessionID, grant) }()
 	encoder := json.NewEncoder(w)
@@ -327,15 +351,20 @@ func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID strin
 	if activity {
 		ctx = session.WithActivity(ctx)
 	}
-	if approvals {
-		ctx = session.WithApprovalHandler(ctx, func(promptCtx context.Context, event session.Event, info session.Approval) string {
-			if terminal || writeErr != nil || !owner.matches(event) {
-				return "decline"
-			}
-			return a.requestApproval(promptCtx, owner, info, emit)
-		})
+	var err error
+	if recovery {
+		err = a.followTurn(ctx, sessionID, approvals, send, emit, 15*time.Second)
+	} else {
+		if approvals {
+			ctx = session.WithApprovalHandler(ctx, func(promptCtx context.Context, event session.Event, info session.Approval) string {
+				if terminal || writeErr != nil || !owner.matches(event) {
+					return "decline"
+				}
+				return a.requestApproval(promptCtx, owner, info, emit)
+			})
+		}
+		err = send(ctx, emit)
 	}
-	err := send(ctx, emit)
 	if err == nil || terminal || writeErr != nil || r.Context().Err() != nil {
 		return nil
 	}
@@ -349,7 +378,7 @@ func (a *api) streamTurn(w http.ResponseWriter, r *http.Request, sessionID strin
 func (a *api) reserve(input *messageInput, confirmQueue bool) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.active[input.sessionID] || (confirmQueue && !a.offers[input.sessionID].matches(input)) {
+	if !a.running[input.sessionID].IsZero() || a.active[input.sessionID] || (confirmQueue && !a.offers[input.sessionID].matches(input)) {
 		return false
 	}
 	// A fresh send supersedes an older offer. Consume a confirmation before

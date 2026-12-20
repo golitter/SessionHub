@@ -9,7 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
+
+// TurnTimeout bounds native work independently of individual RPC deadlines.
+const TurnTimeout = 2 * time.Hour
 
 const DefaultPageSize = 25
 
@@ -130,6 +134,7 @@ type SessionPage struct {
 }
 
 type HistoryPage struct {
+	RunningForMS    *int64            `json:"runningForMs,omitempty"`
 	SessionID       string            `json:"sessionId"`
 	Turns           []json.RawMessage `json:"turns"`
 	NextCursor      *string           `json:"nextCursor"`

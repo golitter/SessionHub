@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"sessionhub/local-proxy/internal/session"
 )
@@ -17,7 +16,7 @@ func (a *Adapter) StartSession(ctx context.Context, cwd, text string, emit func(
 	if !filepath.IsAbs(cwd) || strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: project directory and first message are required", session.ErrInvalid)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, session.TurnTimeout)
 	defer cancel()
 	requestID, err := newID()
 	if err != nil {
@@ -67,7 +66,7 @@ func (a *Adapter) send(ctx context.Context, id, text string, suppliedID *string,
 			return err
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, session.TurnTimeout)
 	defer cancel()
 
 	cwd, err := a.workingDirectory(ctx, id)

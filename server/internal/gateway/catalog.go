@@ -14,6 +14,7 @@ import (
 
 type status struct {
 	registry.Proxy
+	Recovery  bool   `json:"recovery,omitempty"`
 	Activity  bool   `json:"activity,omitempty"`
 	Approvals bool   `json:"approvals,omitempty"`
 	Online    bool   `json:"online"`
@@ -28,6 +29,7 @@ type position struct {
 }
 
 type page struct {
+	recovery   bool
 	activity   bool
 	approvals  bool
 	rows       []object
@@ -45,7 +47,7 @@ type catalog struct {
 func (g gateway) projects(w http.ResponseWriter, r *http.Request) {
 	result := g.collect(r.Context(), "projects", nil, 0, "")
 	writeJSON(w, 200, map[string]any{
-		"activity": true, "approvals": true, "projects": result.Sessions, "assistants": result.assistants, "proxies": result.Proxies,
+		"recovery": true, "activity": true, "approvals": true, "projects": result.Sessions, "assistants": result.assistants, "proxies": result.Proxies,
 	})
 }
 
@@ -147,6 +149,7 @@ func (g gateway) collect(ctx context.Context, kind string, positions []position,
 				}
 				return
 			}
+			p.Recovery = rows.recovery
 			p.Activity = rows.activity
 			p.Approvals = rows.approvals
 			pages[i] = rows
@@ -196,6 +199,7 @@ func (g gateway) fetch(ctx context.Context, p registry.Proxy, kind, path string)
 	}
 	defer resp.Body.Close()
 	var data struct {
+		Recovery   bool     `json:"recovery"`
 		Activity   bool     `json:"activity"`
 		Approvals  bool     `json:"approvals"`
 		Sessions   []object `json:"sessions"`
@@ -208,7 +212,7 @@ func (g gateway) fetch(ctx context.Context, p registry.Proxy, kind, path string)
 	}
 	out := page{rows: data.Sessions, next: data.Next}
 	if kind == "projects" {
-		out = page{activity: data.Activity, approvals: data.Approvals, rows: data.Projects, assistants: data.Assistants}
+		out = page{recovery: data.Recovery, activity: data.Activity, approvals: data.Approvals, rows: data.Projects, assistants: data.Assistants}
 		// Each local proxy serves one assistant. Older proxies can still
 		// contribute projects without advertising independent creation.
 		if len(out.assistants) > 1 {

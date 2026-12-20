@@ -8,12 +8,9 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"sessionhub/local-proxy/internal/session"
 )
-
-const turnTimeout = 5 * time.Minute
 
 type Adapter struct {
 	Executable string
@@ -175,7 +172,7 @@ func (a Adapter) StartSession(ctx context.Context, cwd, text string, emit func(s
 	if !filepath.IsAbs(cwd) || strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: project directory and first message are required", session.ErrInvalid)
 	}
-	ctx, cancel := context.WithTimeout(ctx, turnTimeout)
+	ctx, cancel := context.WithTimeout(ctx, session.TurnTimeout)
 	defer cancel()
 	connection, err := a.open(ctx)
 	if err != nil {
@@ -226,7 +223,7 @@ func (a Adapter) SendSessionMessage(ctx context.Context, sessionID, text string,
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(text) == "" {
 		return errors.New("the session ID and message text are required")
 	}
-	ctx, cancel := context.WithTimeout(ctx, turnTimeout)
+	ctx, cancel := context.WithTimeout(ctx, session.TurnTimeout)
 	defer cancel()
 	connection, err := a.open(ctx)
 	if err != nil {

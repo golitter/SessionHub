@@ -81,6 +81,7 @@ func (a *api) listProjects(w http.ResponseWriter, _ *http.Request) {
 	}
 	result := map[string]any{"projects": available}
 	if a.workspaces != nil {
+		result["recovery"] = true
 		result["activity"] = true
 		result["approvals"] = true
 		result["assistants"] = []Project{a.workspaces.assistant}
@@ -143,7 +144,7 @@ func (a *api) start(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var id string
-	err := a.streamTurn(w, r, "", input.approvals, input.activity, func(ctx context.Context, emit func(session.Event) error) error {
+	err := a.streamTurn(w, r, "", input.approvals, input.activity, input.recovery, func(ctx context.Context, emit func(session.Event) error) error {
 		return adapter.StartSession(session.WithImages(ctx, input.images), project.Cwd, input.text, func(event session.Event) error {
 			if id == "" {
 				if event.Type != "session.created" || strings.TrimSpace(event.SessionID) == "" || event.Cwd != project.Cwd || !project.unchanged() {
