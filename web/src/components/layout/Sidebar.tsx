@@ -23,7 +23,7 @@ import {
   SquarePen,
   UnfoldVertical,
 } from "lucide-react"
-import { logo, proxyName, useListing, useView, useWorkspace } from "@/app/context"
+import { logo, proxyName, useListing, useTimeline, useView, useWorkspace } from "@/app/context"
 import type { Project, Session } from "@/api/types"
 import {
   creationProjects,
@@ -37,6 +37,7 @@ import {
 import { AgentLogo } from "@/components/AgentLogo"
 import { Button, IconButton } from "@/components/ui/button"
 import { SourceFilter } from "./SourceFilter"
+import { badgeLabels, rowStatus } from "./runStatus"
 
 function updated(session: Session) {
   if ("time" in session && typeof session.time === "string") return session.time
@@ -75,7 +76,10 @@ export function Sidebar({
   setSource,
 }: Props) {
   const workspace = useWorkspace()
-  const { current, connected, listing, sending, listError, status } = useView((s) => s)
+  const view = useView((s) => s)
+  const { current, connected, listing, sending, listError, status } = view
+  const timeline = useTimeline(current)
+  const queued = useStore(workspace.outbox.store, (state) => state.queued)
   const list = useListing()
   const { sessions, assistants, proxies, nextCursor } = list
   const projects = creationProjects(list)
@@ -154,6 +158,8 @@ export function Sidebar({
   }
 
   function row(s: Session, project?: Project) {
+    const badge = rowStatus(s, view, proxies, queued.get(s.id), timeline)
+    const time = s.projectId ? "草稿" : updated(s)
     const origin = sourceName(s)
     const label = s.independent
       ? "继续编辑独立会话 · " + origin
@@ -167,6 +173,7 @@ export function Sidebar({
           .filter(Boolean)
           .join(" · ")}
         aria-label={s.projectId ? label : undefined}
+        aria-description={badge && badgeLabels[badge]}
         aria-current={s.id === current?.id ? true : undefined}
         onClick={() => (s.projectId && project ? create(project) : select(s))}
       >
@@ -184,7 +191,9 @@ export function Sidebar({
             : s.title || s.nativeId || s.id}
           {s.independent && <small className="source">{origin}</small>}
         </span>
-        <small>{s.projectId ? "草稿" : updated(s)}</small>
+        <small data-run-status={badge} aria-hidden={badge ? true : undefined} title={badge && time}>
+          {badge ? badgeLabels[badge] : time}
+        </small>
       </Button>
     )
   }

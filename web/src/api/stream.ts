@@ -1,8 +1,10 @@
 import { ApiError } from "./client"
 import { approvalStream } from "./approval"
-import type { ApprovalRequest, ReplyEvent, Session } from "./types"
+import { activitySummary } from "./activity"
+import type { Activity, ApprovalRequest, ReplyEvent, Session } from "./types"
 
 interface Observer {
+  activity?(value: Activity): void
   approval?(request?: ApprovalRequest): void
   created(event: ReplyEvent): Session
   accepted(event: ReplyEvent): void
@@ -42,6 +44,13 @@ export async function readReply(
       for (const line of lines) {
         if (!line.trim() || terminal) continue
         const event: ReplyEvent = JSON.parse(line)
+        if (event.type === "turn.activity") {
+          if (approvals.owns(event, session)) {
+            const summary = activitySummary(event.activity)
+            if (summary) observer.activity?.(summary)
+          }
+          continue
+        }
         // DSH supplies a request ID at submission, or at session.created for
         // the first message. Its native turn ID arrives with the result.
         if (event.requestId) {

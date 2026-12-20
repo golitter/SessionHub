@@ -1,6 +1,7 @@
 import type { Agent, Project, ProjectPage, ProxyStatus, Session, SessionPage, Source } from "@/api/types"
 
 export interface Listing extends SessionPage {
+  activity?: boolean
   approvals?: boolean
   projects: Project[]
   assistants?: Project[]
@@ -179,20 +180,31 @@ export async function restoreSession(
 export function withProjects(page: SessionPage, config: ProjectPage) {
   const proxies = page.proxies?.map((proxy) => ({
     ...proxy,
+    activity: statusFor(proxy, config.proxies)?.activity === true,
     approvals: statusFor(proxy, config.proxies)?.approvals === true,
     projectError: statusFor(proxy, config.proxies)?.error,
   }))
   const projects = config.projects.filter((p) => !offline(p, proxies))
   const assistants = config.assistants?.filter((p) => p.independent && p.id && !offline(p, proxies))
-  return { proxies, projects, assistants, approvals: config.approvals === true }
+  return {
+    proxies,
+    projects,
+    assistants,
+    activity: config.activity === true,
+    approvals: config.approvals === true,
+  }
 }
 
 // Both the gateway and the selected adapter must advertise support in /projects.
 export function supportsApprovals(list: Listing, session: Session) {
-  if (!list.approvals) return false
+  return supportsFeature(list, session, "approvals")
+}
+
+export function supportsFeature(list: Listing, session: Session, key: "activity" | "approvals") {
+  if (!list[key]) return false
   if (!session.proxyId) return !list.proxies
   const source = statusFor(session, list.proxies)
-  return source?.approvals === true && source.online && !source.projectError
+  return source?.[key] === true && source.online && !source.projectError
 }
 
 export function mergeListing(
@@ -227,12 +239,12 @@ export function mergeListing(
     if (!s.historyProjectId && !s.independent && !s.readOnly && !s.requiresMigration)
       unavailable.add(projectKey(s))
   }
-  const rows = [...items.values()].map((s) =>
-    s.historyProjectId &&
-    !fresh.has(s) &&
-    (unavailable.has(projectKey(s)) || statusFor(s, page.proxies)?.error)
-      ? { ...s, historyProjectId: undefined }
-      : s,
-  )
+  const rows = [...items.values()].map((s) => {
+    if (fresh.has(s)) return s
+    if (!more && s.runStatus) s = { ...s, runStatus: undefined }
+    if (s.historyProjectId && (unavailable.has(projectKey(s)) || statusFor(s, page.proxies)?.error))
+      return { ...s, historyProjectId: undefined }
+    return s
+  })
   return { ...withProjects(page, config), sessions: rows, confirmed: count, nextCursor }
 }

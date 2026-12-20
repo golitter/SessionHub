@@ -1,6 +1,7 @@
 import { useReducer } from "react"
 import type { ImageUploadProgress } from "@/api/client"
 import { useWorkspace } from "@/app/context"
+import type { Activity } from "@/api/types"
 import type { LiveEvent } from "./delivery"
 
 interface Live {
@@ -8,6 +9,7 @@ interface Live {
   images?: readonly string[]
   upload?: ImageUploadProgress
   answer: string
+  activities?: Activity[]
   accepted: boolean
 }
 function reducer(state: Live | null, event: LiveEvent): Live | null {
@@ -16,6 +18,8 @@ function reducer(state: Live | null, event: LiveEvent): Live | null {
       return { prompt: event.prompt, images: event.images, answer: "", accepted: false }
     case "upload":
       return state && { ...state, upload: event.progress }
+    case "activity":
+      return state && { ...state, activities: event.activities }
     case "accepted":
       return state && { ...state, accepted: true, upload: undefined }
     case "delta":

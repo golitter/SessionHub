@@ -4,6 +4,7 @@ import type { ImageUploadProgress } from "@/api/client"
 import { useWorkspace, useView, useTimeline } from "@/app/context"
 import { Button, IconButton } from "@/components/ui/button"
 import { examples } from "@/features/projects/examples"
+import { ActivityLog } from "./ActivityLog"
 import { Question, Answer, HistoryTurn } from "./Message"
 import { CopyFeedback } from "./CopyButton"
 import { Composer } from "./Composer"
@@ -57,7 +58,7 @@ function UploadStatus({ image, count, uploadedBytes, totalBytes }: ImageUploadPr
 
 export default function Chat({ choose, input, mobile }: Props) {
   const workspace = useWorkspace()
-  const { current, history, reading, sending, approval } = useView((s) => s)
+  const { current, history, reading, sending, approval, acceptedAt } = useView((s) => s)
   const timeline = useTimeline(current)
   const example = workspace.preview ? examples.find((s) => s.id === current?.id) : undefined
   const { live, send } = useStream()
@@ -156,12 +157,14 @@ export default function Chat({ choose, input, mobile }: Props) {
               {current && live && (
                 <>
                   <Question text={live.prompt} images={live.images} />
+                  <ActivityLog items={live.activities} />
                   {live.upload ? (
                     <UploadStatus {...live.upload} />
                   ) : (
                     <Answer
                       session={current}
                       text={live.answer}
+                      acceptedAt={acceptedAt}
                       streaming
                       progress={live.answer ? "生成中" : live.accepted ? "已接受" : "发送中"}
                     />

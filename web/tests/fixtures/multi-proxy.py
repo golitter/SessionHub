@@ -54,6 +54,8 @@ def turn(n, text):
         "items": [
             {"type": "userMessage", "content": blocks(text)},
             {"type": "agentMessage", "text": reply(text)},
+            *([{"type": "commandExecution", "id": "cmd", "command": "git status PRIVATE", "status": "completed"}]
+              if text == "first 1" else []),
         ],
     }
 
@@ -142,6 +144,8 @@ def codex():
                 assert response["result"] == {"decision": expected}
                 with (home / "approvals").open("a") as log:
                     print(sid, expected, file=log)
+            if text == "first 1":
+                emit(method="item/completed", params={**ids, "item": answer["items"][2]})
             emit(method="item/completed", params={**ids, "item": answer["items"][1]})
             emit(method="turn/completed", params={**ids, "turn": answer})
             continue
@@ -159,6 +163,9 @@ def records(rows):
     for n, (text, rid) in enumerate(rows, 1):
         event("turn/start", turn=n)
         event("user/message", source={"kind": "user", "rpcId": rid}, content=blocks(text))
+        if text == "first 1":
+            event("tool/call", callId="step", name="bash", arguments=json.dumps({"command": "go test PRIVATE"}))
+            event("tool/result", message={"toolCallId": "step", "isError": False})
         event("assistant/message", message={"content": blocks(reply(text))})
         event("turn/end", reason={"kind": "completed"})
     return result

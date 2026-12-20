@@ -15,7 +15,6 @@ export function approvalStream(listener?: Listener) {
   }
 
   function accept(event: ReplyEvent, session: Session, submitted?: string) {
-    if (!listener) return
     if (owner) throw new Error("收到重复的发送确认，已停止读取")
     const { turnId, requestId } = event
     const valid =
@@ -37,12 +36,8 @@ export function approvalStream(listener?: Listener) {
     const { approvalToken, approval, sessionId, turnId, requestId } = event
     if (
       !listener ||
-      !owner ||
       !sessionId ||
-      sessionId !== session.id ||
-      (event.proxyId !== undefined && event.proxyId !== session.proxyId) ||
-      turnId !== owner.turnId ||
-      requestId !== owner.requestId ||
+      !owns(event, session) ||
       typeof approvalToken !== "string" ||
       !/^[a-f0-9]{64}$/.test(approvalToken)
     )
@@ -84,5 +79,14 @@ export function approvalStream(listener?: Listener) {
     })
   }
 
-  return { accept, receive, clear }
+  function owns(event: ReplyEvent, session: Session) {
+    return (
+      !!owner &&
+      event.sessionId === session.id &&
+      event.turnId === owner.turnId &&
+      event.requestId === owner.requestId &&
+      (event.proxyId === undefined || event.proxyId === session.proxyId)
+    )
+  }
+  return { accept, receive, clear, owns }
 }

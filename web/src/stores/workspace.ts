@@ -37,6 +37,7 @@ interface View {
   listing: boolean
   reading: boolean
   history: "loading" | "failed" | "ready"
+  acceptedAt?: number
   sending?: "send" | "queue"
   approval?: { request: ApprovalRequest; status?: string }
   stop?: { id: string; data: StopInput; pending: boolean }
@@ -577,7 +578,15 @@ export class Workspace {
     let wroteReply = false
     try {
       const notice = live
-        ? await sendMessage(delivery, live, (session) => this.set({ current: session }))
+        ? await sendMessage(
+            delivery,
+            (event) => {
+              if (this.sendTask !== task) return
+              if (event.type === "accepted") this.set({ acceptedAt: event.at })
+              live(event)
+            },
+            (session) => this.set({ current: session }),
+          )
         : await enqueue(delivery, offer!)
       if (this.sendTask === task) {
         const selected = this.view.current
@@ -590,7 +599,7 @@ export class Workspace {
       clearTimeout(timer)
       if (this.sendTask === task) {
         this.sendTask = undefined
-        this.set({ sending: undefined, stop: undefined, approval: undefined })
+        this.set({ sending: undefined, acceptedAt: undefined, stop: undefined, approval: undefined })
         this.scheduleQueue()
         // Only native history can attest to output files. Bring the next
         // cancellable compact poll forward once after a successful stream.

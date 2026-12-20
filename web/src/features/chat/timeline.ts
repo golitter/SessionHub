@@ -1,3 +1,4 @@
+import { historyActivities } from "@/api/activity"
 import type { Cursor, HistoryPage, SendInput, Session, Turn } from "@/api/types"
 import { outputMetadata, sameFile } from "@/api/outputFiles"
 
@@ -116,6 +117,7 @@ function messages(turn: Turn): Turn {
     errorCode,
     error,
     items,
+    activities: historyActivities(turn.activities, status),
     imagePage: turn.imagePage,
     files: outputMetadata(turn.files),
   }
@@ -141,6 +143,17 @@ function sameTurn(a: Turn, b: Turn) {
     a.completedAt !== b.completedAt ||
     a.errorCode !== b.errorCode ||
     a.error?.message !== b.error?.message ||
+    a.activities?.length !== b.activities?.length ||
+    a.activities?.some((a, i) => {
+      const bItem = b.activities![i]
+      return (
+        a.id !== bItem.id ||
+        a.status !== bItem.status ||
+        a.label !== bItem.label ||
+        a.kind !== bItem.kind ||
+        a.durationMs !== bItem.durationMs
+      )
+    }) ||
     a.files?.length !== b.files?.length ||
     a.files?.some((file, i) => {
       const other = b.files![i]
@@ -216,6 +229,7 @@ export function submitted(
   { text, requestId, images }: SendInput & { images?: readonly string[] },
   answer: string,
   stopped = false,
+  activities?: Turn["activities"],
 ): Timeline {
   const latest = timeline.turns[0]?.id
   // A DSH replay can complete just one request from a multi-message turn.
@@ -226,6 +240,7 @@ export function submitted(
     : -1
   const turn: Turn = {
     id,
+    activities: historyActivities(activities, stopped ? "interrupted" : "completed"),
     status: stopped ? "interrupted" : "completed",
     ...(stopped ? { localStop: true } : {}),
     items: [
@@ -399,6 +414,7 @@ export async function mergeRecent(
 
 export function visibleTurn(turn: Turn) {
   return (
+    !!turn.activities?.length ||
     !!turn.files?.length ||
     (turn.status && turn.status !== "completed") ||
     turn.items?.some(

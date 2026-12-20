@@ -1,7 +1,18 @@
+export type RunStatus = "running" | "approval" | "waiting" | "queued" | "failed" | "stopped" | "idle"
+
+export interface Activity {
+  id: string
+  kind: "command" | "file" | "tool" | "search"
+  label: string
+  status: "running" | "completed" | "failed" | "stopped"
+  durationMs?: number
+}
+
 export type Agent = "codex" | "dsh"
 export type Cursor = string | null | undefined
 
 export interface ProxyStatus {
+  activity?: boolean
   approvals?: boolean
   proxyId: string
   name: string
@@ -37,6 +48,7 @@ export interface RecordedModel extends Model {
 }
 
 export interface Session extends Source, RecordedModel {
+  runStatus?: RunStatus
   id: string
   agent: Agent
   readOnly?: boolean
@@ -60,6 +72,7 @@ export interface SessionPage {
 }
 
 export interface ProjectPage {
+  activity?: boolean
   approvals?: boolean
   projects: Project[]
   assistants?: Project[]
@@ -90,6 +103,7 @@ export interface OutputFile {
 }
 
 export interface Turn {
+  activities?: Activity[]
   files?: OutputFile[]
   imagePage?: ImagePage
   localStop?: boolean
@@ -137,6 +151,7 @@ export interface ApprovalRequest {
 }
 
 export interface ReplyEvent extends Model, Source {
+  activity?: Activity
   approvalToken?: string
   approval?: Approval
   stopToken?: string

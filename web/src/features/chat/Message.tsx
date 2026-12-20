@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query"
 import { useWorkspace } from "@/app/context"
 import { withReadBudget } from "@/lib/deadlines"
-import { memo } from "react"
+import { ActivityLog, Elapsed } from "./ActivityLog"
+import { memo, Fragment } from "react"
 import { UserRound } from "lucide-react"
 import type { ImagePage, Session, Turn } from "@/api/types"
 import { AgentLogo } from "@/components/AgentLogo"
@@ -115,6 +116,7 @@ export function Answer({
   text,
   files,
   streaming = false,
+  acceptedAt,
   progress,
   time,
 }: {
@@ -122,6 +124,7 @@ export function Answer({
   text: string
   files?: Turn["files"]
   streaming?: boolean
+  acceptedAt?: number
   progress?: string
   time?: string
 }) {
@@ -133,6 +136,7 @@ export function Answer({
       <div className="answer">
         <div className="speaker">
           {agentName(session)}
+          {acceptedAt != null && <Elapsed start={acceptedAt} />}
           {time && <small>{time}</small>}
           {progress && <small role="status">{progress}</small>}
         </div>
@@ -160,6 +164,7 @@ export const HistoryTurn = memo(function HistoryTurn({
   turn: Turn
   justSent: boolean
 }) {
+  const firstReply = turn.items?.findIndex((item) => item.type === "agentMessage" && item.text) ?? -1
   let userIndex = -1
   const status =
     turn.status === "inProgress"
@@ -199,19 +204,22 @@ export const HistoryTurn = memo(function HistoryTurn({
           )
         }
         return item.type === "agentMessage" && item.text ? (
-          <Answer
-            key={index}
-            session={session}
-            text={item.text}
-            files={turn.files}
-            progress={
-              justSent && turn.status === "completed" && item === turn.items?.at(-1)
-                ? "已完成"
-                : undefined
-            }
-          />
+          <Fragment key={index}>
+            {index === firstReply && <ActivityLog items={turn.activities} />}
+            <Answer
+              session={session}
+              text={item.text}
+              files={turn.files}
+              progress={
+                justSent && turn.status === "completed" && item === turn.items?.at(-1)
+                  ? "已完成"
+                  : undefined
+              }
+            />
+          </Fragment>
         ) : null
       })}
+      {firstReply < 0 && <ActivityLog items={turn.activities} />}
       {turn.files?.length ? <OutputCards files={turn.files} /> : null}
       {missingOutcome(session, turn) ? (
         <div className="thinking">尚未收到本轮的结束记录</div>

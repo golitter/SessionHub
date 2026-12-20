@@ -188,3 +188,24 @@ it("requires /projects approval support on both the gateway and the matching sou
   expect(supportsApprovals({ ...list, proxies: undefined }, direct)).toBe(true)
   expect(supportsApprovals({ ...list, proxies: undefined }, session)).toBe(false)
 })
+
+it("drops stale activity on retained pages without changing other rows", () => {
+  const first = { ...codex, id: "one", title: "first", cwd: "/work" }
+  const last = { ...first, id: "two", runStatus: "running" as const }
+  const list = {
+    sessions: [first, last],
+    confirmed: 2,
+    projects: [],
+    proxies: [codex],
+    nextCursor: "old",
+  }
+  const refreshed = mergeListing(
+    list,
+    { sessions: [first], proxies: [codex], nextCursor: "more" },
+    false,
+    true,
+    { projects: [] },
+  )
+  expect(refreshed.sessions[1].runStatus).toBeUndefined()
+  expect(refreshed.sessions[0]).toBe(first)
+})

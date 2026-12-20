@@ -376,3 +376,27 @@ it("does not duplicate a local reply when an older page overlaps it", async () =
   expect(recent.timeline.turns.map((t) => t.id)).toEqual(["t3", "t2", "t1", "t0"])
   expect(recent.timeline.local).toEqual([])
 })
+
+it("refreshes activity without a text change, bounds the history, and drops extra fields", async () => {
+  const snapshot = page(["t1"])
+  const turn = snapshot.turns[0]
+  turn.status = "inProgress"
+  turn.activities = Array.from({ length: 35 }, (_, i) => ({
+    id: "item" + i,
+    kind: "file",
+    status: "running",
+    label: "读取文件",
+    args: "secret",
+  }))
+  const before = historyPage(snapshot)
+  expect(before.turns[0].activities).toHaveLength(32)
+  expect(JSON.stringify(before)).not.toContain("secret")
+  turn.activities[34] = { ...turn.activities[34], status: "completed", durationMs: 454 }
+  const result = await mergeRecent(session, before, snapshot, unexpected)
+  expect(result.timeline.turns[0].activities?.at(-1)).toMatchObject({
+    durationMs: 454,
+    status: "completed",
+  })
+  turn.status = "completed"
+  expect(historyPage(snapshot).turns[0].activities).toHaveLength(1)
+})

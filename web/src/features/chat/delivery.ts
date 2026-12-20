@@ -1,14 +1,16 @@
 import { ApiError, failure, type ImageUploadProgress } from "@/api/client"
 import { readReply } from "@/api/stream"
-import type { ApprovalRequest, Session, StopInput } from "@/api/types"
+import { addActivity } from "@/api/activity"
+import type { Activity, ApprovalRequest, Session, StopInput } from "@/api/types"
 import type { Repository } from "@/features/sessions/repository"
-import { rememberSession, supportsApprovals } from "@/features/sessions/catalog"
+import { rememberSession, supportsApprovals, supportsFeature } from "@/features/sessions/catalog"
 import type { Outbox } from "./outbox"
 
 export type LiveEvent =
   | { type: "start"; prompt: string; images?: readonly string[] }
   | { type: "upload"; progress: ImageUploadProgress }
-  | { type: "accepted" }
+  | { type: "accepted"; at: number }
+  | { type: "activity"; activities: Activity[] }
   | { type: "delta"; answer: string }
   | { type: "end" }
 
@@ -32,6 +34,7 @@ export async function sendMessage(
   const projectId = session.projectId
   const images = outbox.draft(session.id)?.images
   const data = outbox.prepare(session, text)
+  let activities: Activity[] = []
   live({ type: "start", prompt: text, images })
   try {
     let imageIds: string[] | undefined
@@ -45,12 +48,14 @@ export async function sendMessage(
         return "图片上传失败，消息尚未发送。" + failure(error)
       }
     }
+    const progress = supportsFeature(repo.listing, session, "activity")
     const enabled = approval && supportsApprovals(repo.listing, session)
     const response = await repo.api.send(
       session,
       {
         ...data,
         ...(imageIds && { imageIds }),
+        ...(progress && { activity: true }),
         ...(enabled && { approvals: true }),
       },
       signal,
@@ -60,6 +65,11 @@ export async function sendMessage(
       response,
       session,
       {
+        activity(value) {
+          if (!progress || signal.aborted) return
+          activities = addActivity(activities, value)
+          live({ type: "activity", activities })
+        },
         approval: enabled ? approval : undefined,
         update(answer) {
           if (!signal.aborted) live({ type: "delta", answer })
@@ -120,7 +130,7 @@ export async function sendMessage(
               uncertain: { kind: "codex", text, turnId: event.turnId, afterTurnId },
             })
           }
-          live({ type: "accepted" })
+          live({ type: "accepted", at: Date.now() })
           const cwd = event.cwd || session.cwd
           const model = session.agent === "codex" && event.model
           if (cwd === session.cwd && !model) return
@@ -143,7 +153,14 @@ export async function sendMessage(
       data.requestId,
     )
     if (signal.aborted && signal.reason?.name !== "TimeoutError") return ""
-    repo.submitted(session, result.turnId, images ? { ...data, images } : data, result.text)
+    repo.submitted(
+      session,
+      result.turnId,
+      images ? { ...data, images } : data,
+      result.text,
+      false,
+      activities,
+    )
     outbox.set(session.id)
     return ""
   } catch (error) {
@@ -151,7 +168,14 @@ export async function sendMessage(
     if (error instanceof ApiError) {
       if (error.finishedTurn || (data.requestId && data.requestId === error.finishedRequest)) {
         if (error.finishedTurn && error.interruptedText)
-          repo.submitted(session, error.finishedTurn, { ...data, images }, error.interruptedText, true)
+          repo.submitted(
+            session,
+            error.finishedTurn,
+            { ...data, images },
+            error.interruptedText,
+            true,
+            activities,
+          )
         outbox.set(session.id, { text, images })
         return failure(error)
       }

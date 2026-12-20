@@ -220,10 +220,11 @@ export class Repository {
     prompt: SendInput & { images?: readonly string[] },
     text: string,
     stopped = false,
+    activities?: Turn["activities"],
   ) {
     this.api.cache.setQueryData(
       this.api.historyKey(session),
-      submitted(this.timeline(session), id, prompt, text, stopped),
+      submitted(this.timeline(session), id, prompt, text, stopped, activities),
     )
   }
 }

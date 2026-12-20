@@ -146,3 +146,32 @@ it("does not replay an approval, even after resolution, and clears it on disconn
     undefined,
   ])
 })
+
+it.each(["codex", "dsh"] as const)(
+  "scopes %s progress to the accepted request without changing the answer",
+  async (agent) => {
+    const target = agent === "codex" ? { turnId: "t1" } : { requestId: "r" }
+    const owner = { sessionId: "a", proxyId: "p", ...target }
+    const activity = { id: "a1", kind: "command", label: "运行 git", status: "running" } as const
+    const item = { type: "turn.activity", ...owner, activity }
+    const receive = vi.fn()
+    await readReply(
+      stream(
+        item,
+        { type: "turn.accepted", ...owner },
+        { ...item, sessionId: "b" },
+        { ...item, proxyId: "other" },
+        { ...item, turnId: "t9" },
+        { ...item, requestId: "wrong" },
+        { ...item, activity: { ...activity, label: "\u202eBAD" } },
+        item,
+        event("t1"),
+        item,
+      ),
+      { ...session, agent, proxyId: "p" },
+      { created: () => session, accepted: vi.fn(), update: vi.fn(), activity: receive },
+      agent === "dsh" ? "r" : undefined,
+    )
+    expect(receive.mock.calls).toEqual([[activity]])
+  },
+)

@@ -152,8 +152,10 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
   await online(0);
   let [alpha] = await Promise.all(proxies.map(connect));
   await online(3);
-  const { assistants, projects, approvals, proxies: sources } = await (await request("projects")).json();
+  const { assistants, projects, approvals, activity, proxies: sources } = await (await request("projects")).json();
   assert.equal(approvals, true);
+  assert.equal(activity, true);
+  assert.ok(sources.every((p) => p.activity));
   assert.ok(sources.every((p) => p.approvals));
   assert.equal(projects.length, 1);
   assert.equal(assistants?.length, 3);
@@ -286,11 +288,34 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
       await page.getByRole("heading", { name: "新建独立会话" }).waitFor();
       await input.fill("unsent draft");
       assert.deepEqual(folders(), names);
+      if (n === 1) {
+        // Chromium may discard a consumed NDJSON response. Capture a copy
+        // in the page without intercepting or repeating the real request.
+        await page.evaluate(route => {
+          const original = window.fetch;
+          window.fetch = async (input, init) => {
+            const response = await original(input, init);
+            if (response.url.endsWith(route)) {
+              window.creationStream = response.clone().text();
+              window.fetch = original;
+            }
+            return response;
+          };
+        }, route);
+      }
       const [creation] = await Promise.all([
         page.waitForRequest(url + "/api/v1/" + route),
         submit(p, "first " + n),
       ]);
-      assert.deepEqual(creation.postDataJSON(), { text: "first " + n, approvals: true });
+      assert.deepEqual(creation.postDataJSON(), { text: "first " + n, approvals: true, activity: true });
+      const expected = p.agent === "codex" ? "运行 git" : "运行 go";
+      const record = page.locator("[data-activity]");
+      if (n === 1) {
+        const raw = await page.evaluate(() => window.creationStream);
+        assert.match(raw, /"turn\.activity"/);
+        assert.doesNotMatch(raw, /PRIVATE/);
+        assert.ok(raw.includes(expected));
+      }
       await page.locator('#independent .row[aria-current="true"]').waitFor();
       await button("会话详情").click();
       const cwd = await page.getByRole("dialog").locator('dt:has-text("工作目录") + dd').innerText();
@@ -308,6 +333,12 @@ test("unified server isolates workspaces and native IDs, survives disconnects an
       );
       await page.reload();
       await page.getByText(p.tokenEnv + " replied to more " + n).waitFor();
+      assert.equal(await record.count(), n === 1 ? 1 : 0);
+      if (n === 1) {
+        await record.locator("summary").click();
+        await record.getByText(expected, { exact: true }).waitFor();
+        assert.doesNotMatch(await record.innerText(), /PRIVATE/);
+      }
       await page
         .locator("#independent .row")
         .filter({ hasText: p.tokenEnv + " fresh" + n })

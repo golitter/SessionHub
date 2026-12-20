@@ -572,6 +572,27 @@
   .row[aria-current] small {
     color: inherit;
   }
+  .row small[data-run-status] {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--accent);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .row small[data-run-status]::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .row small[data-run-status="stopped"] {
+    color: var(--muted);
+  }
+  .row small:is([data-run-status="failed"], [data-run-status="unconfirmed"]) {
+    color: var(--error);
+  }
   #listError,
   #projects p {
     padding: 12px;

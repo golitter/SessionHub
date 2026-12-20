@@ -277,7 +277,7 @@ export class ProxyClient {
 
   send(
     session: Session,
-    data: SendInput & { imageIds?: string[]; approvals?: true },
+    data: SendInput & { imageIds?: string[]; approvals?: true; activity?: true },
     signal: AbortSignal,
   ) {
     const path = session.projectId
